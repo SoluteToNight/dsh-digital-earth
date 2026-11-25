@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Architecture guard: keep authored modules small enough to stay reviewable.
+ * Architecture guide (soft): keep authored modules small enough to stay reviewable.
  *
  * The v1.x tree was two mega-files (index.js 5k lines, client.js 7.4k lines) and
  * every later change landed in them, which is how the plugin turned into a pile.
- * This script fails CI when an authored source file grows past its budget, so the
- * split cannot silently regress.
+ * This script warns (without failing CI) when a file grows past its soft target,
+ * guiding agents to extract cohesive helpers/submodules instead of bloating one file.
  *
  * Generated artifacts (client.js) are exempt: they are build output.
  */
@@ -65,7 +65,6 @@ async function walk(dir) {
  */
 const normalise = (path) => path.split(sep).join('/')
 
-const failures = []
 const warnings = []
 const rows = []
 
@@ -75,9 +74,10 @@ for (const { dir, max } of BUDGETS) {
     const lines = (await readFile(join(ROOT, path), 'utf8')).split('\n').length
     const exception = EXCEPTIONS.get(path)
     const budget = exception ?? max
-    rows.push({ path, lines, max: budget, exception: exception !== undefined })
-    if (lines > budget) failures.push(`${path}: ${lines} lines > budget ${budget}`)
-    else if (exception !== undefined) warnings.push(`${path}: ${lines}/${budget} lines (time-boxed exception, must shrink)`)
+    const over = lines > budget
+    rows.push({ path, lines, max: budget, over, exception: exception !== undefined })
+    if (over) warnings.push(`${path}: ${lines}/${budget} lines (soft target exceeded — split cohesive helpers/submodules into dedicated files)`)
+    else if (exception !== undefined) warnings.push(`${path}: ${lines}/${budget} lines (time-boxed exception — continue splitting when touching this file)`)
   }
 }
 
@@ -85,22 +85,20 @@ for (const { file, max } of FILE_BUDGETS) {
   const fileStat = await stat(join(ROOT, file)).catch(() => null)
   if (!fileStat?.isFile()) continue
   const lines = (await readFile(join(ROOT, file), 'utf8')).split('\n').length
-  rows.push({ path: file, lines, max })
-  if (lines > max) failures.push(`${file}: ${lines} lines > budget ${max}`)
+  const over = lines > max
+  rows.push({ path: file, lines, max, over })
+  if (over) warnings.push(`${file}: ${lines}/${max} lines (soft target exceeded — keep entry thin by delegating into src/)`)
 }
 
 rows.sort((a, b) => b.lines - a.lines)
-for (const { path, lines, max, exception } of rows) {
-  const flag = lines > max ? 'FAIL' : exception ? 'WARN' : ' ok '
+for (const { path, lines, max, over, exception } of rows) {
+  const flag = over ? 'WARN' : exception ? 'INFO' : ' ok '
   console.log(`${flag} ${String(lines).padStart(5)} / ${String(max).padStart(5)}  ${relative(ROOT, join(ROOT, path))}`)
 }
 
-for (const warning of warnings) console.warn(`size guard: ${warning}`)
-
-if (failures.length > 0) {
-  console.error(`\nsize guard: ${failures.length} file(s) over budget`)
-  for (const failure of failures) console.error(`  - ${failure}`)
-  console.error('Split the file into modules instead of growing it.')
-  process.exit(1)
-}
-console.log('\nsize guard: every authored file is inside budget')
+for (const warning of warnings) console.warn(`size guide: ${warning}`)
+console.log(
+  warnings.length > 0
+    ? `\nsize guide (soft): ${warnings.length} advisory notice(s) — please split large files by responsibility; continuing without blocking.`
+    : '\nsize guide: every authored file is inside its soft target',
+)

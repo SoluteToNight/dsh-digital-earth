@@ -79,7 +79,11 @@ try {
         })
       : execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: ROOT, encoding: 'utf8' })
   const parsed = JSON.parse(raw)
-  packed = Array.isArray(parsed) ? parsed[0] : parsed
+  packed = Array.isArray(parsed)
+    ? parsed[0]
+    : Array.isArray(parsed?.files)
+      ? parsed
+      : Object.values(parsed ?? {}).find((value) => value !== null && typeof value === 'object' && Array.isArray(value.files)) ?? parsed
 } catch (error) {
   problems.push(`npm pack --dry-run failed: ${error?.message ?? error}`)
 }
