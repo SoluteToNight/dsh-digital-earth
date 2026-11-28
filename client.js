@@ -3282,6 +3282,9 @@ async function applyInitialSceneToViewer(deps, normalized) {
       await syncOverlays(plan.rasterOverlays);
     }
     if (normalized.view !== null && Cesium && viewer?.camera) {
+      if (Cesium.Matrix4?.IDENTITY && typeof viewer.camera.lookAtTransform === "function") {
+        viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+      }
       viewer.camera.setView({
         destination: Cesium.Cartesian3.fromDegrees(
           normalized.view.lon,
@@ -3781,8 +3784,8 @@ var CSS = `
 .mv-dock-panel .in-dock>.mv-resize-handle{display:none!important}
 .mv-dock-panel .in-dock.mv-analysis>.body{flex:1 1 auto;min-height:0}
 .mv-dock-panel .in-dock.mv-layers .mv-data-panel{flex:1 1 auto;min-height:0}
-.mv-dock-panel .in-dock.mv-tools .mv-tool-index-wrap{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}
-.mv-dock-panel .in-dock.mv-tools .mv-tool-index{overflow:visible}
+.mv-dock-panel .in-dock.mv-tools .mv-tool-index-wrap{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.mv-dock-panel .in-dock.mv-tools .mv-tool-index{flex:none;overflow:visible}
 .mv-dock-panel .in-dock.mv-toolwin>.mv-toolwin-body{flex:1 1 auto;min-height:0;overflow:auto;padding-bottom:12px}
 .mv-panel-detail{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0}
 .mv-panel-back{appearance:none;align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:6px 8px 2px;padding:5px 8px;border:.5px solid var(--mv-line);border-radius:7px;background:var(--mv-lift);color:var(--mv-dim);font:inherit;font-size:11.5px;cursor:pointer}
@@ -4306,8 +4309,8 @@ var CSS = `
 .mv-tools .mv-group-actions{display:flex;gap:6px}
 .mv-tools .mv-sun{margin:0}
 /* Toolbox v1.6: 2-column bento tile index; clicking a tile opens a pop-out ToolWindow. */
-.mv-tool-index-wrap{display:flex;flex-direction:column;min-height:0;flex:1 1 auto}
-.mv-tool-index{flex:1 1 auto;align-content:start;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:8px 10px 10px;overflow:auto;min-height:0;scrollbar-width:thin}
+.mv-tool-index-wrap{display:flex;flex-direction:column;min-height:0;flex:1 1 auto;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.mv-tool-index{flex:none;align-content:start;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:8px 10px 10px}
 .mv-tool-group-title{grid-column:1/-1;padding:6px 2px 1px;color:var(--mv-dim);font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;border-top:.5px solid var(--mv-line);margin-top:2px}
 .mv-tool-group-title:first-child{border-top:0;margin-top:0;padding-top:0}
 @container (max-width: 240px){.mv-tool-index{grid-template-columns:minmax(0,1fr)}}
@@ -4395,6 +4398,8 @@ ${COMPARE_CSS}
 @media(prefers-reduced-motion:reduce){.mv-root *,.mv-root *::before,.mv-root *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 .mv-ext-overlay{position:absolute;inset:0;z-index:8;pointer-events:none}
 .mv-ext-overlay>*{pointer-events:auto}
+.mv-ext-tool-group{flex:none;padding:10px 10px 10px;border-top:.5px solid var(--mv-line);margin:0}
+.mv-ext-tool-group>.mv-group-title{margin:0 0 7px;padding:0 2px;color:var(--mv-dim);font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}
 `;
 var TOOL_CSS = `
 .mv-toolrow{display:flex;align-items:center;min-width:0;height:calc(24px + var(--dsh-content-font-delta,0px));color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(24px + var(--dsh-content-font-delta,0px))}
@@ -8647,6 +8652,11 @@ function combinedBoundingSphere(Cesium, layers2) {
   }
   return new Cesium.BoundingSphere(center, radius);
 }
+function releaseCameraTransform(camera, Cesium) {
+  if (Cesium?.Matrix4?.IDENTITY && typeof camera?.lookAtTransform === "function") {
+    camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+  }
+}
 function frameLoadedTileset(viewer, Cesium, tileset) {
   const sphere = tileset?.boundingSphere;
   const camera = viewer?.camera;
@@ -8655,9 +8665,7 @@ function frameLoadedTileset(viewer, Cesium, tileset) {
     camera.cancelFlight();
     const target = new Cesium.BoundingSphere(sphere.center, Math.max(1, sphere.radius) * 1.15);
     camera.viewBoundingSphere(target, new Cesium.HeadingPitchRange(0, -Math.PI / 2, 0));
-    if (Cesium.Matrix4?.IDENTITY && typeof camera.lookAtTransform === "function") {
-      camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
-    }
+    releaseCameraTransform(camera, Cesium);
     viewer.scene.requestRender();
     return true;
   } catch {
@@ -8670,6 +8678,7 @@ function frameAllLayers(viewer, Cesium, layers2, duration) {
   if (sphere === null) return false;
   const target = new Cesium.BoundingSphere(sphere.center, sphere.radius * 1.15);
   const travel = Number.isFinite(duration) ? duration : flightDuration(Cesium.Cartesian3.distance(viewer.camera.positionWC, target.center));
+  releaseCameraTransform(viewer.camera, Cesium);
   viewer.camera.flyToBoundingSphere(target, { duration: travel });
   return true;
 }
@@ -8681,7 +8690,8 @@ function flyToCartographic(viewer, Cesium, carto, duration = 0.8) {
   viewer.camera.flyTo({
     destination: Cesium.Cartesian3.fromRadians(carto.longitude, carto.latitude, height),
     orientation: { heading: camera.heading, pitch: camera.pitch, roll: 0 },
-    duration
+    duration,
+    ...Cesium.Matrix4?.IDENTITY ? { endTransform: Cesium.Matrix4.IDENTITY } : {}
   });
   return true;
 }
@@ -12264,6 +12274,9 @@ function applyCameraPoseInstant(viewer, Cesium, rawPose) {
   }
   try {
     viewer.camera.cancelFlight?.();
+    if (Cesium.Matrix4?.IDENTITY && typeof viewer.camera.lookAtTransform === "function") {
+      viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+    }
     const frustum = viewer.camera.frustum;
     if (pose.projection === "perspective" && pose.fov !== null && frustum && "fov" in frustum) {
       frustum.fov = cesiumToRadians(Cesium, pose.fov);
@@ -25271,7 +25284,8 @@ function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t: t2, s
     try {
       viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(target, 2), {
         offset: new Cesium.HeadingPitchRange(heading, pitch, range),
-        duration: 1.4
+        duration: 1.4,
+        ...Cesium.Matrix4?.IDENTITY ? { endTransform: Cesium.Matrix4.IDENTITY } : {}
       });
     } catch {
     }
@@ -30095,6 +30109,9 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false, initial
     setRestoringScene(snapshot.layers.length > 0);
     try {
       if (snapshot.view !== null) {
+        if (Cesium.Matrix4?.IDENTITY && typeof viewer.camera.lookAtTransform === "function") {
+          viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+        }
         viewer.camera.setView({
           destination: Cesium.Cartesian3.fromDegrees(snapshot.view.lon, snapshot.view.lat, snapshot.view.height),
           orientation: {

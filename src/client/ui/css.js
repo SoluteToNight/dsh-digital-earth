@@ -112,8 +112,8 @@ import { COMPARE_CSS } from './compare-css.js'
 .mv-dock-panel .in-dock>.mv-resize-handle{display:none!important}
 .mv-dock-panel .in-dock.mv-analysis>.body{flex:1 1 auto;min-height:0}
 .mv-dock-panel .in-dock.mv-layers .mv-data-panel{flex:1 1 auto;min-height:0}
-.mv-dock-panel .in-dock.mv-tools .mv-tool-index-wrap{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}
-.mv-dock-panel .in-dock.mv-tools .mv-tool-index{overflow:visible}
+.mv-dock-panel .in-dock.mv-tools .mv-tool-index-wrap{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.mv-dock-panel .in-dock.mv-tools .mv-tool-index{flex:none;overflow:visible}
 .mv-dock-panel .in-dock.mv-toolwin>.mv-toolwin-body{flex:1 1 auto;min-height:0;overflow:auto;padding-bottom:12px}
 .mv-panel-detail{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0}
 .mv-panel-back{appearance:none;align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:6px 8px 2px;padding:5px 8px;border:.5px solid var(--mv-line);border-radius:7px;background:var(--mv-lift);color:var(--mv-dim);font:inherit;font-size:11.5px;cursor:pointer}
@@ -637,8 +637,8 @@ import { COMPARE_CSS } from './compare-css.js'
 .mv-tools .mv-group-actions{display:flex;gap:6px}
 .mv-tools .mv-sun{margin:0}
 /* Toolbox v1.6: 2-column bento tile index; clicking a tile opens a pop-out ToolWindow. */
-.mv-tool-index-wrap{display:flex;flex-direction:column;min-height:0;flex:1 1 auto}
-.mv-tool-index{flex:1 1 auto;align-content:start;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:8px 10px 10px;overflow:auto;min-height:0;scrollbar-width:thin}
+.mv-tool-index-wrap{display:flex;flex-direction:column;min-height:0;flex:1 1 auto;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.mv-tool-index{flex:none;align-content:start;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:8px 10px 10px}
 .mv-tool-group-title{grid-column:1/-1;padding:6px 2px 1px;color:var(--mv-dim);font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;border-top:.5px solid var(--mv-line);margin-top:2px}
 .mv-tool-group-title:first-child{border-top:0;margin-top:0;padding-top:0}
 @container (max-width: 240px){.mv-tool-index{grid-template-columns:minmax(0,1fr)}}
@@ -726,6 +726,8 @@ ${COMPARE_CSS}
 @media(prefers-reduced-motion:reduce){.mv-root *,.mv-root *::before,.mv-root *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 .mv-ext-overlay{position:absolute;inset:0;z-index:8;pointer-events:none}
 .mv-ext-overlay>*{pointer-events:auto}
+.mv-ext-tool-group{flex:none;padding:10px 10px 10px;border-top:.5px solid var(--mv-line);margin:0}
+.mv-ext-tool-group>.mv-group-title{margin:0 0 7px;padding:0 2px;color:var(--mv-dim);font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}
 `
     /**
      * The panel's own stylesheet only exists inside an `mv-root`, but the tool

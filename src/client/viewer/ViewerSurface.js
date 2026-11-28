@@ -1184,6 +1184,9 @@ const TOOL_WINDOW_OF_MODE = {
           // any network load makes the restore feel immediate and avoids snapping
           // the camera back after the user has already started moving it.
           if (snapshot.view !== null) {
+            if (Cesium.Matrix4?.IDENTITY && typeof viewer.camera.lookAtTransform === 'function') {
+              viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY)
+            }
             viewer.camera.setView({
               destination: Cesium.Cartesian3.fromDegrees(snapshot.view.lon, snapshot.view.lat, snapshot.view.height),
               orientation: {

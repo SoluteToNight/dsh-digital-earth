@@ -34,6 +34,13 @@ export function combinedBoundingSphere(Cesium, layers) {
   return new Cesium.BoundingSphere(center, radius)
 }
 
+/** Ensure the camera is in world coordinates (Matrix4.IDENTITY), never left in a local lookAt frame. */
+export function releaseCameraTransform(camera, Cesium) {
+  if (Cesium?.Matrix4?.IDENTITY && typeof camera?.lookAtTransform === 'function') {
+    camera.lookAtTransform(Cesium.Matrix4.IDENTITY)
+  }
+}
+
 /** Place the camera above the loaded layer immediately, including in a hidden panel. */
 export function frameLoadedTileset(viewer, Cesium, tileset) {
   const sphere = tileset?.boundingSphere
@@ -45,9 +52,7 @@ export function frameLoadedTileset(viewer, Cesium, tileset) {
     camera.viewBoundingSphere(target, new Cesium.HeadingPitchRange(0, -Math.PI / 2, 0))
     // viewBoundingSphere leaves camera.transform locked to target.center via lookAt;
     // release it back to world coordinates so middle-drag tilt and globe pan stay active.
-    if (Cesium.Matrix4?.IDENTITY && typeof camera.lookAtTransform === 'function') {
-      camera.lookAtTransform(Cesium.Matrix4.IDENTITY)
-    }
+    releaseCameraTransform(camera, Cesium)
     viewer.scene.requestRender()
     return true
   } catch {
@@ -67,6 +72,7 @@ export function frameAllLayers(viewer, Cesium, layers, duration) {
   const travel = Number.isFinite(duration)
     ? duration
     : flightDuration(Cesium.Cartesian3.distance(viewer.camera.positionWC, target.center))
+  releaseCameraTransform(viewer.camera, Cesium)
   viewer.camera.flyToBoundingSphere(target, { duration: travel })
   return true
 }
@@ -85,6 +91,7 @@ export function flyToCartographic(viewer, Cesium, carto, duration = 0.8) {
     destination: Cesium.Cartesian3.fromRadians(carto.longitude, carto.latitude, height),
     orientation: { heading: camera.heading, pitch: camera.pitch, roll: 0 },
     duration,
+    ...(Cesium.Matrix4?.IDENTITY ? { endTransform: Cesium.Matrix4.IDENTITY } : {}),
   })
   return true
 }

@@ -512,6 +512,9 @@ export async function applyInitialSceneToViewer(deps, normalized) {
     }
 
     if (normalized.view !== null && Cesium && viewer?.camera) {
+      if (Cesium.Matrix4?.IDENTITY && typeof viewer.camera.lookAtTransform === 'function') {
+        viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY)
+      }
       viewer.camera.setView({
         destination: Cesium.Cartesian3.fromDegrees(
           normalized.view.lon,

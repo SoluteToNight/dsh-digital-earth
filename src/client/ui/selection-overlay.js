@@ -215,6 +215,7 @@ export function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t
       viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(target, 2), {
         offset: new Cesium.HeadingPitchRange(heading, pitch, range),
         duration: 1.4,
+        ...(Cesium.Matrix4?.IDENTITY ? { endTransform: Cesium.Matrix4.IDENTITY } : {}),
       })
     } catch {
       /* a destroyed viewer is not worth a toast */

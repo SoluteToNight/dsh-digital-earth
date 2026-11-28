@@ -39,7 +39,7 @@
 ## 4. [BUG] 修复打开新场景后相机坐标系未释放导致中键失效、左键异常
 
 - **状态**：已修复代码并补全单测（待真机实测交互）
-- **涉及模块**：`src/client/scene/frame.js`、`src/client/viewer/ViewerSurface.js`、`src/client/scene/command-bridge.js`、`test/v152-availability.test.mjs`、`test/v16-command-bridge.test.mjs`
+- **涉及模块**：`src/client/scene/frame.js`、`src/client/viewer/ViewerSurface.js`、`src/client/scene/command-bridge.js`、`src/client/scene/camera-pose.js`、`src/client/scene/initial-scene.js`、`src/client/ui/selection-overlay.js`、`test/v152-availability.test.mjs`、`test/v16-command-bridge.test.mjs`
 - **现象与根因**：
   - 首次加载带地理配准的新 3D Tiles 时，`loadTileset`（`src/client/viewer/ViewerSurface.js`）调用 `frameLoadedTileset`（`src/client/scene/frame.js`），内部执行 `camera.viewBoundingSphere(target, new Cesium.HeadingPitchRange(0, -Math.PI / 2, 0))` 后**未调用 `camera.lookAtTransform(Cesium.Matrix4.IDENTITY)` 释放变换**，导致 `viewer.camera.transform` 持续锁定在该图层包围球中心的局部 ENU 坐标系上。
   - 在 Cesium `ScreenSpaceCameraController` 中，只要 `!Matrix4.equals(camera.transform, Matrix4.IDENTITY)`：
@@ -50,6 +50,6 @@
   - **重启视图后恢复的原因**：重启面板会重建 `Cesium.Viewer`（`camera.transform` 初始为 `Matrix4.IDENTITY`），且 `restoreSceneSnapshot` 先用 `camera.setView` 恢复视角，再以 `{ fly: false }` 调用 `loadTileset` 重载图层，跳过 `frameLoadedTileset` / `viewBoundingSphere`，因而不再触发局部坐标系锁定。
 - **修复与验收**：
   - [x] **释放相机变换**：在 `frameLoadedTileset` 调用 `camera.viewBoundingSphere(...)` 后立即执行 `camera.lookAtTransform(Cesium.Matrix4.IDENTITY)`（对齐 `src/client/scene/camera-pose.js` 的成对释放写法）。
-  - [x] **飞行兜底解绑**：在 `command-bridge.js` 的 `fly` 与 `ViewerSurface.js` 的 `resetView` 调用 `camera.flyTo` 时补充 `endTransform: Cesium.Matrix4.IDENTITY`，避免残留局部锁干扰世界坐标飞行。
+  - [x] **飞行与设视角兜底解绑（已对齐 `v1.6.4`）**：在 `command-bridge.js`（`fly`）、`ViewerSurface.js`（`resetView`、`restoreSceneSnapshot`）、`frame.js`（`frameAllLayers`、`flyToCartographic`）、`selection-overlay.js`（`flyNear`）、`camera-pose.js`（`applyCameraPoseInstant`）与 `initial-scene.js` 调用 `flyTo` / `flyToBoundingSphere` / `setView` 时统一解绑/指定 `Cesium.Matrix4.IDENTITY`，避免残留局部锁干扰世界坐标交互。
   - [x] **单元测试回归**：在 `test/v152-availability.test.mjs` 与 `test/v16-command-bridge.test.mjs` 断言 `frameLoadedTileset` 释放后 `camera.transform` 恢复 `Matrix4.IDENTITY`。
   - [ ] **真机交互验收**：真机加载新 3D Tiles 后实测左键拖拽、中键俯仰、右键缩放及 `earth_scene fly` 均立即正常。

@@ -391,6 +391,9 @@ export function applyCameraPoseInstant(viewer, Cesium, rawPose) {
   }
   try {
     viewer.camera.cancelFlight?.()
+    if (Cesium.Matrix4?.IDENTITY && typeof viewer.camera.lookAtTransform === 'function') {
+      viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY)
+    }
     const frustum = viewer.camera.frustum
     if (pose.projection === 'perspective' && pose.fov !== null && frustum && 'fov' in frustum) {
       frustum.fov = cesiumToRadians(Cesium, pose.fov)
