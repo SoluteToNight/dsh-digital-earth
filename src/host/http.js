@@ -9,7 +9,13 @@ import { MIME } from './constants.js'
 import { isWithinDirectory, realPathOr } from './paths.js'
 
 export function sendText(res, status, text, type = 'text/plain; charset=utf-8') {
-  res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' })
+  // `nosniff` on refusals too: a 404 for a refused tile must stay inert even if
+  // a browser ever sniffs the body into an active type.
+  res.writeHead(status, {
+    'content-type': type,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  })
   res.end(text)
 }
 
@@ -64,9 +70,12 @@ export async function serveFile(req, res, root, relPath, cacheControl) {
   }
   if (!stat.isFile()) return sendText(res, 404, 'not found')
   res.writeHead(200, {
+    // Unknown extensions fall back to a non-executable type, and `nosniff`
+    // stops a browser from re-interpreting either answer as active content.
     'content-type': MIME[extname(target).toLowerCase()] ?? 'application/octet-stream',
     'content-length': String(stat.size),
     'cache-control': cacheControl,
+    'x-content-type-options': 'nosniff',
   })
   if (req.method === 'HEAD') {
     res.end()

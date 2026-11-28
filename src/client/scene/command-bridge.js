@@ -40,6 +40,7 @@ export function createCommandBridge(deps) {
   const drawAgentOverlay = deps.drawAgentOverlay
   const measureAgentOverlay = deps.measureAgentOverlay
   const buildSceneReport = deps.buildSceneReport
+  const getSelection = deps.getSelection
 
       async function runCommand(action, args = {}, session = null) {
         const Cesium = cesiumRef.current
@@ -156,15 +157,25 @@ export function createCommandBridge(deps) {
           const localTilesBase = typeof metaRef.current?.tilesBase === 'string' ? metaRef.current.tilesBase : ''
           const isHostTilesUrl = localTilesBase !== '' && url.startsWith(localTilesBase)
           if (!/^https?:\/\//i.test(url) && !isHostTilesUrl) throw new Error(t('agent.missingUrl'))
-          const label = rawPath
-            ? rawPath.replace(/\\/g, '/').split('/').filter(Boolean).slice(-2).join('/')
-            : undefined
+          // `name` is display-only: the extension service passes it through
+          // (`runCommand(sessionId, 'load', { path, name })`) so a sibling plugin
+          // can label the layer it pushed. It never influences `url`/`path`
+          // resolution, the Host allowlist, the authorize prompt or error codes;
+          // without it the label stays the path's last two segments, and a
+          // URL-only load keeps `undefined` so `loadTileset` derives its own.
+          const requestedName = typeof args.name === 'string' ? args.name.trim() : ''
+          const label = requestedName !== ''
+            ? requestedName
+            : rawPath
+              ? rawPath.replace(/\\/g, '/').split('/').filter(Boolean).slice(-2).join('/')
+              : undefined
           const source = rawPath && !/^https?:\/\//i.test(rawPath)
             ? { kind: 'local', path: rawPath }
             : { kind: 'remote', url: rawPath || url }
           const layer = await loadTileset(url, label, source)
           return {
             loaded: true,
+            ...(layer.framing ? { framing: layer.framing } : {}),
             layer: { id: layer.id, name: layer.name, url: redactUrl(layer.url) },
             view: (await collectSceneStatus()).view,
             layers_count: layersRef.current.length,
@@ -238,6 +249,7 @@ export function createCommandBridge(deps) {
               pitch: Cesium.Math.toRadians(pitch),
               roll: 0,
             },
+            ...(Cesium.Matrix4?.IDENTITY ? { endTransform: Cesium.Matrix4.IDENTITY } : {}),
             duration,
           })
           await delay(duration * 1000 + 200)
@@ -300,8 +312,113 @@ export function createCommandBridge(deps) {
             failed: report.failed,
           }
         }
+        // v1.8 Stage 1: the Host extension service asks for the committed
+        // selection so a sibling plugin can act on it without touching the
+        // Cesium viewer. Only a normalized, JSON-safe copy leaves the panel.
+        if (action === 'get_selection') {
+          const sel = typeof getSelection === 'function' ? getSelection() : null
+          return normalizeSelection(sel)
+        }
         throw new Error(t('agent.badAction', { action: String(action) }))
       }
 
   return { runCommand }
+}
+
+// ---------------------------------------------------------------------------
+// Selection normalization (v1.8 Stage 1 `get_selection`)
+//
+// `peekSelection` hands over the live object: a committed ground ring, a point
+// pick, or a screen-space marquee. The Agent contract is a small JSON document
+// with WGS84 coordinates only, so this pure mapper keeps the shapes it knows
+// and never copies the Cesium `positions` array.
+// ---------------------------------------------------------------------------
+
+/** Selections confined to the screen: no ground geometry to report. */
+const NO_GEOMETRY_SELECTION_KINDS = new Set(['screen', 'objects'])
+/** Ring kinds that become a WGS84 polygon (`rectangle` is the real marquee kind). */
+const POLYGON_SELECTION_KINDS = new Set(['rectangle', 'box', 'lasso', 'vision', 'area'])
+
+/** Null-selection answer; every field of the contract is present. */
+function noSelectionResult(reason) {
+  return { ok: true, selection: null, reason }
+}
+
+/** `capturedAt` in milliseconds: numbers pass through, ISO strings are parsed. */
+function selectionCapturedAt(value) {
+  if (Number.isFinite(value)) return Math.round(value)
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return Date.now()
+}
+
+/** Copy a ring to `[lon, lat]` pairs (dropping altitude); null when malformed. */
+function copySelectionRing(source) {
+  if (!Array.isArray(source)) return null
+  const ring = []
+  for (const point of source) {
+    if (!Array.isArray(point)) return null
+    ring.push([point[0], point[1]])
+  }
+  return ring
+}
+
+/** Append the first vertex when the ring is not closed yet. */
+function closeSelectionRing(ring) {
+  const first = ring[0]
+  const last = ring[ring.length - 1]
+  if (first && last && (first[0] !== last[0] || first[1] !== last[1])) ring.push([first[0], first[1]])
+  return ring
+}
+
+/** A GeoJSON ring needs three vertices plus closure and finite lon/lat everywhere. */
+function isUsableSelectionRing(ring) {
+  return ring.length >= 4 && ring.every(([lon, lat]) => Number.isFinite(lon) && Number.isFinite(lat))
+}
+
+/** Point pick: `lon`/`lat` (with a `point` fallback) plus an optional height. */
+function normalizePointSelection(sel, capturedAt) {
+  const lon = Number.isFinite(sel.lon) ? sel.lon : sel.point?.[0]
+  const lat = Number.isFinite(sel.lat) ? sel.lat : sel.point?.[1]
+  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return noSelectionResult('invalid_selection')
+  const fallbackHeight = sel.point?.[2]
+  const height = Number.isFinite(sel.height) ? sel.height : Number.isFinite(fallbackHeight) ? fallbackHeight : null
+  return {
+    ok: true,
+    selection: { mode: 'point', polygon_wgs84: null, pick_lonlat: [lon, lat, height], capturedAt },
+  }
+}
+
+/**
+ * Ground ring: `ring` (committed selections) or `polygon.coordinates[0]` (AOI
+ * helpers). `rectangle` and `box` both leave as `mode: 'box'` so callers have a
+ * single name for a rectangular area.
+ */
+function normalizePolygonSelection(sel, capturedAt) {
+  const source = Array.isArray(sel.ring) ? sel.ring : sel.polygon?.coordinates?.[0]
+  const copied = copySelectionRing(source)
+  const ring = copied ? closeSelectionRing(copied) : null
+  if (!ring || !isUsableSelectionRing(ring)) return noSelectionResult('invalid_selection')
+  const mode = sel.kind === 'rectangle' || sel.kind === 'box' ? 'box' : sel.kind
+  return {
+    ok: true,
+    selection: {
+      mode,
+      polygon_wgs84: { type: 'Polygon', coordinates: [ring] },
+      pick_lonlat: null,
+      capturedAt,
+    },
+  }
+}
+
+/** Map a committed selection onto the `{ ok, selection, reason }` Agent contract. */
+function normalizeSelection(sel) {
+  if (sel === null || typeof sel !== 'object' || Array.isArray(sel)) return noSelectionResult('no_ground_geometry')
+  if (NO_GEOMETRY_SELECTION_KINDS.has(sel.kind)) return noSelectionResult('no_ground_geometry')
+  const capturedAt = selectionCapturedAt(sel.created_at)
+  if (sel.kind === 'point') return normalizePointSelection(sel, capturedAt)
+  if (POLYGON_SELECTION_KINDS.has(sel.kind)) return normalizePolygonSelection(sel, capturedAt)
+  return noSelectionResult('invalid_selection')
 }

@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto'
 import { sendJson, sendText } from './http.js'
+import { lingerOverLimitRequest, readBody } from './body-limit.js'
 import { validSessionId } from './session.js'
 import { validateVisionRequest } from './vision.js'
+
+/** Frozen panel body cap: same 2.2 MB contract as the vision gate. */
+const MAX_QUESTION_BODY = 2_200_000
 
 function service(ctx, name) {
   try { return ctx.get?.(name) ?? ctx[name] } catch { return null }
@@ -13,16 +17,20 @@ export function createSelectionQuestionHandler(ctx, { getService } = {}) {
     const fail = (status, code, next = 'retry') => sendJson(res, status, { ok: false, code, next })
     if (req.method !== 'POST') return sendText(res, 405, 'method not allowed')
     if (req.headers?.['x-dsh-panel'] !== 'selection-question') return fail(403, 'forbidden', 'reload')
-    let payload
+    let body
     try {
-      let body = '', size = 0
-      for await (const chunk of req) {
-        size += Buffer.byteLength(chunk)
-        if (size > 2_200_000) return fail(413, 'too_large', 'retake')
-        body += chunk
-      }
-      payload = JSON.parse(body)
+      body = await readBody(req, null, MAX_QUESTION_BODY, () => new Error('selection question upload cancelled'))
     } catch { return fail(400, 'invalid_request', 'edit') }
+    if (body === null) {
+      // The upload is still in flight. Arm the linger before writing so the 413
+      // survives: reaping the request here would reset the socket and a browser
+      // would report `Failed to fetch` instead of the too_large contract.
+      lingerOverLimitRequest(req, res)
+      sendJson(res, 413, { ok: false, code: 'too_large', next: 'retake' })
+      return
+    }
+    let payload
+    try { payload = JSON.parse(body.toString('utf8')) } catch { return fail(400, 'invalid_request', 'edit') }
     if (!validSessionId(payload?.session) || typeof payload.requestId !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(payload.requestId) ||
         typeof payload.text !== 'string' || !payload.text.trim() || payload.text.length > 16000) return fail(400, 'invalid_request', 'edit')
     const text = payload.text.replace(/[\u0000-\u0008\u000b-\u001f]/g, '').trim()

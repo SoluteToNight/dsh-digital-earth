@@ -47,7 +47,7 @@ __export(index_exports, {
 module.exports = __toCommonJS(index_exports);
 
 // src/client/plugin.js
-var import_react34 = __toESM(require("react"), 1);
+var import_react38 = __toESM(require("react"), 1);
 
 // src/client/messages-v17.js
 var V17_MESSAGES = {
@@ -1518,9 +1518,997 @@ var service = (key) => {
   }
 };
 
-// src/client/ui/icons.js
+// src/client/scene/extension-bridge.js
+var import_react5 = __toESM(require("react"), 1);
+
+// src/client/scene/extension-registry.js
 var import_react = __toESM(require("react"), 1);
-var h = import_react.default.createElement;
+var EMPTY = Object.freeze([]);
+var KINDS = {
+  overlays: { duplicate: "duplicate_overlay", invalid: "invalid_overlay" },
+  toolsSections: { duplicate: "duplicate_tools_section", invalid: "invalid_tools_section" }
+};
+var assertEntry = (kind, entry) => {
+  const tag = KINDS[kind].invalid;
+  if (typeof entry.id !== "string" || entry.id === "") {
+    throw new Error(`[${tag}] id must be a non-empty string`);
+  }
+  if (typeof entry.component !== "function") {
+    throw new Error(`[${tag}] component must be a function`);
+  }
+  if (typeof entry.order !== "number" || !Number.isFinite(entry.order)) {
+    throw new Error(`[${tag}] order must be a finite number`);
+  }
+  if (kind === "toolsSections" && entry.title !== void 0 && entry.title !== null && typeof entry.title !== "string") {
+    throw new Error(`[${tag}] title must be a string`);
+  }
+};
+var rowOf = (kind, entry, seq) => {
+  const row = kind === "overlays" ? { id: entry.id, order: entry.order, component: entry.component } : { id: entry.id, order: entry.order, title: entry.title, component: entry.component };
+  Object.defineProperty(row, "seq", { value: seq });
+  return Object.freeze(row);
+};
+function createExtensionRegistry() {
+  const maps = { overlays: /* @__PURE__ */ new Map(), toolsSections: /* @__PURE__ */ new Map() };
+  const listeners = { overlays: /* @__PURE__ */ new Set(), toolsSections: /* @__PURE__ */ new Set() };
+  const snapshots = { overlays: EMPTY, toolsSections: EMPTY };
+  const counters = { overlays: 0, toolsSections: 0 };
+  const rebuild = (kind) => {
+    snapshots[kind] = Object.freeze(
+      [...maps[kind].values()].sort((left, right) => left.order - right.order || left.seq - right.seq)
+    );
+  };
+  const notify = (kind) => {
+    for (const listener of [...listeners[kind]]) {
+      try {
+        listener();
+      } catch {
+      }
+    }
+  };
+  const register = (kind, input) => {
+    const value = { ...input ?? {} };
+    value.order = value.order === void 0 ? 0 : value.order;
+    assertEntry(kind, value);
+    if (maps[kind].has(value.id)) throw new Error(`[${KINDS[kind].duplicate}] ${value.id}`);
+    const row = rowOf(kind, value, ++counters[kind]);
+    maps[kind].set(row.id, row);
+    rebuild(kind);
+    notify(kind);
+    let disposed = false;
+    return () => {
+      if (disposed) return;
+      disposed = true;
+      if (maps[kind].get(row.id) !== row) return;
+      maps[kind].delete(row.id);
+      rebuild(kind);
+      notify(kind);
+    };
+  };
+  const subscribe = (kind, listener) => {
+    listeners[kind].add(listener);
+    return () => {
+      listeners[kind].delete(listener);
+    };
+  };
+  const reset = () => {
+    for (const kind of Object.keys(maps)) {
+      maps[kind].clear();
+      rebuild(kind);
+      notify(kind);
+    }
+  };
+  return {
+    registerOverlay: (entry) => register("overlays", entry),
+    registerToolsSection: (entry) => register("toolsSections", entry),
+    getOverlaysSnapshot: () => snapshots.overlays,
+    subscribeOverlays: (listener) => subscribe("overlays", listener),
+    getToolsSectionsSnapshot: () => snapshots.toolsSections,
+    subscribeToolsSections: (listener) => subscribe("toolsSections", listener),
+    reset
+  };
+}
+var defaultExtensionRegistry = createExtensionRegistry();
+function useRegisteredOverlays() {
+  return import_react.default.useSyncExternalStore(
+    defaultExtensionRegistry.subscribeOverlays,
+    defaultExtensionRegistry.getOverlaysSnapshot,
+    defaultExtensionRegistry.getOverlaysSnapshot
+  ) ?? EMPTY;
+}
+function useRegisteredToolsSections() {
+  return import_react.default.useSyncExternalStore(
+    defaultExtensionRegistry.subscribeToolsSections,
+    defaultExtensionRegistry.getToolsSectionsSnapshot,
+    defaultExtensionRegistry.getToolsSectionsSnapshot
+  ) ?? EMPTY;
+}
+
+// src/client/ui/tool-row.js
+var import_react4 = __toESM(require("react"), 1);
+
+// src/client/i18n.js
+var import_react2 = __toESM(require("react"), 1);
+var localeId = () => {
+  const active = service("locale")?.getSnapshot?.()?.active;
+  if (typeof active === "string" && active !== "") return active;
+  return typeof navigator !== "undefined" && navigator.language ? navigator.language : "en";
+};
+var isChinese = () => localeId().toLowerCase().startsWith("zh");
+var t = (key, params) => {
+  const table = isChinese() ? MESSAGES.zh : MESSAGES.en;
+  let text = table[key] ?? MESSAGES.en[key] ?? key;
+  if (params !== void 0) {
+    for (const [name, value] of Object.entries(params)) text = text.replaceAll(`{${name}}`, String(value));
+  }
+  return text;
+};
+function useTranslation() {
+  import_react2.default.useSyncExternalStore(
+    import_react2.default.useCallback((callback) => service("locale")?.subscribe?.(callback) ?? (() => {
+    }), []),
+    localeId
+  );
+  return t;
+}
+
+// src/client/format.js
+var message = (error) => error instanceof Error ? error.message : String(error);
+var UUID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var ID_SEGMENT = /^[a-z][a-z0-9]{0,15}[_-](?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{16,})$/;
+var HEX_TOKEN_SEGMENT = /^[0-9a-fA-F]{32,}$/;
+var B64URL_TOKEN_SEGMENT = /^[A-Za-z0-9_-]{32,}$/;
+var looksLikeToken = (segment) => HEX_TOKEN_SEGMENT.test(segment) || B64URL_TOKEN_SEGMENT.test(segment) && !UUID_SEGMENT.test(segment) && !ID_SEGMENT.test(segment);
+var redactApiPath = (value) => {
+  const marker = "/api/";
+  const start = value.indexOf(marker);
+  if (start < 0) return value;
+  const head = value.slice(0, start + marker.length);
+  const rest = value.slice(start + marker.length);
+  const suffixAt = rest.search(/[?#]/);
+  const path = suffixAt < 0 ? rest : rest.slice(0, suffixAt);
+  const suffix = suffixAt < 0 ? "" : rest.slice(suffixAt);
+  const redacted = path.split("/").map((segment, index) => index > 0 && looksLikeToken(segment) ? "<token>" : segment);
+  return head + redacted.join("/") + suffix;
+};
+var redactUrl = (value) => typeof value === "string" ? redactApiPath(value.replace(/\/api\/3dviewer\/(tiles|files)\/[^/]+\//g, "/api/3dviewer/$1/<token>/")) : value;
+var b64url = (value) => {
+  const bytes = new TextEncoder().encode(value);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+};
+var formatValue = (value) => {
+  const text = typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
+  return text.length > 200 ? `${text.slice(0, 200)}…` : text;
+};
+var formatBytes = (value) => {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return "–";
+  if (value >= 1 << 30) return `${(value / (1 << 30)).toFixed(2)} GB`;
+  if (value >= 1 << 20) return `${(value / (1 << 20)).toFixed(1)} MB`;
+  if (value >= 1 << 10) return `${(value / 1024).toFixed(0)} KB`;
+  return `${value} B`;
+};
+var formatCount = (value) => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "–";
+  if (value >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
+  if (value >= 1e3) return `${(value / 1e3).toFixed(1)}k`;
+  return String(value);
+};
+var formatDistance = (meters) => meters >= 1e3 ? `${(meters / 1e3).toFixed(3)} km` : `${meters.toFixed(2)} m`;
+var formatArea = (squareMeters) => squareMeters >= 1e6 ? `${(squareMeters / 1e6).toFixed(3)} km²` : squareMeters >= 1e4 ? `${(squareMeters / 1e4).toFixed(2)} ${t("unit.hectare")}` : `${squareMeters.toFixed(1)} m²`;
+var formatHeight = (meters) => Math.abs(meters) >= 1e3 ? `${(meters / 1e3).toFixed(2)} km` : `${meters.toFixed(1)} m`;
+var escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => {
+  switch (character) {
+    case "&":
+      return "&amp;";
+    case "<":
+      return "&lt;";
+    case ">":
+      return "&gt;";
+    case '"':
+      return "&quot;";
+    default:
+      return "&#39;";
+  }
+});
+var arrayBufferToBase64 = (buffer) => {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  const chunk = 32768;
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(index, index + chunk));
+  }
+  return btoa(binary);
+};
+function geodesicLength(Cesium, points) {
+  let total = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    const left = Cesium.Cartographic.fromCartesian(points[index - 1]);
+    const right = Cesium.Cartographic.fromCartesian(points[index]);
+    total += new Cesium.EllipsoidGeodesic(left, right).surfaceDistance;
+  }
+  return total;
+}
+function planarArea(Cesium, points) {
+  if (points.length < 3) return 0;
+  const enu = Cesium.Transforms.eastNorthUpToFixedFrame(points[0]);
+  const inverse = Cesium.Matrix4.inverseTransformation(enu, new Cesium.Matrix4());
+  const local = points.map((point) => Cesium.Matrix4.multiplyByPoint(inverse, point, new Cesium.Cartesian3()));
+  let sum = 0;
+  for (let index = 0; index < local.length; index += 1) {
+    const current = local[index];
+    const next = local[(index + 1) % local.length];
+    sum += current.x * next.y - next.x * current.y;
+  }
+  return Math.abs(sum) / 2;
+}
+var clone = (value) => JSON.parse(JSON.stringify(value));
+
+// src/client/api.js
+var metaPromise = null;
+var cesiumPromise = null;
+var cesiumStylePromise = null;
+var saveChain = Promise.resolve();
+var loadMeta = (force = false) => {
+  if (force) metaPromise = null;
+  metaPromise ??= fetch("/api/3dviewer/meta", { credentials: "same-origin" }).then((response) => {
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  }).catch((error) => {
+    metaPromise = null;
+    throw error;
+  });
+  return metaPromise;
+};
+var loadCesium = () => {
+  cesiumPromise ??= (async () => {
+    const meta = await loadMeta();
+    window.CESIUM_BASE_URL = meta.cesiumBase;
+    return import(meta.cesiumBase + "index.js");
+  })();
+  return cesiumPromise;
+};
+var loadCesiumStyle = () => {
+  cesiumStylePromise ??= (async () => {
+    if (document.getElementById("mv-cesium-style")) return;
+    const meta = await loadMeta();
+    await new Promise((resolve) => {
+      const link = document.createElement("link");
+      link.id = "mv-cesium-style";
+      link.rel = "stylesheet";
+      link.href = meta.cesiumBase + "Widgets/widgets.css";
+      link.onload = resolve;
+      link.onerror = resolve;
+      document.head.appendChild(link);
+    });
+  })();
+  return cesiumStylePromise;
+};
+var loadSources = async (meta) => {
+  try {
+    const response = await fetch(meta.sourcesUrl, { credentials: "same-origin" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.json();
+  } catch {
+    const config = {
+      imagery: [
+        {
+          id: "esri-world-imagery",
+          name: "Esri World Imagery",
+          type: "xyz",
+          url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+          maximumLevel: 19,
+          credit: "Esri, Maxar, Earthstar Geographics, and the GIS User Community"
+        }
+      ],
+      terrain: [
+        {
+          id: "arcgis-world-elevation",
+          name: "ArcGIS WorldElevation3D",
+          type: "arcgis",
+          url: "https://elevation3d.arcgis.com/arcgis/rest/services/WorldElevation3D/Terrain3D/ImageServer",
+          credit: "Esri, CGIAR, USGS"
+        }
+      ],
+      settings: { theme: "auto", imagery: "esri-world-imagery", terrain: null }
+    };
+    return { config, defaults: clone(config) };
+  }
+};
+var persistSources = (meta, config) => {
+  const run = saveChain.then(async () => {
+    const response = await fetch(meta.sourcesUrl, {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(config)
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return (await response.json()).config;
+  });
+  saveChain = run.catch(() => {
+  });
+  return run;
+};
+var scanLocalDirectory = async (meta, directory) => {
+  const response = await fetch(
+    `${meta.scanUrl}?token=${encodeURIComponent(meta.token)}&dir=${encodeURIComponent(directory)}`,
+    { credentials: "same-origin", headers: { "x-dsh-panel": "1" } }
+  );
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json().catch(() => ({}));
+};
+var ACCESS_TIMEOUT_MS = 28e3;
+async function imageryProvider(Cesium, source) {
+  const options = {};
+  if (source.credit) options.credit = source.credit;
+  if (source.type === "arcgis") return Cesium.ArcGisMapServerImageryProvider.fromUrl(source.url, options);
+  if (source.type === "wms") {
+    return new Cesium.WebMapServiceImageryProvider({
+      url: source.url,
+      layers: source.layers ?? "",
+      parameters: { service: "WMS", version: "1.1.1", transparent: true, format: "image/png" },
+      ...options
+    });
+  }
+  if (source.maximumLevel !== void 0) options.maximumLevel = source.maximumLevel;
+  if (source.subdomains) options.subdomains = source.subdomains;
+  if (source.tilingScheme === "geographic") options.tilingScheme = new Cesium.GeographicTilingScheme();
+  if (source.tilingScheme === "web-mercator") options.tilingScheme = new Cesium.WebMercatorTilingScheme();
+  const template = source.reverseY ? source.url.replace(/\{y\}/g, "{reverseY}") : source.url;
+  return new Cesium.UrlTemplateImageryProvider({ url: template, ...options });
+}
+async function terrainProvider(Cesium, source) {
+  const options = {};
+  if (source.credit) options.credit = source.credit;
+  if (source.requestVertexNormals) options.requestVertexNormals = true;
+  if (source.requestWaterMask) options.requestWaterMask = true;
+  if (source.type === "cesium") return Cesium.CesiumTerrainProvider.fromUrl(source.url, options);
+  return Cesium.ArcGISTiledElevationTerrainProvider.fromUrl(source.url, options);
+}
+
+// src/client/preferences.js
+var AUTO_OPEN_KEY = "dsh.digital-earth.autoOpenPanel";
+var readAutoOpen = () => {
+  try {
+    const stored = window.localStorage.getItem(AUTO_OPEN_KEY);
+    return stored === null ? true : stored === "1";
+  } catch {
+    return true;
+  }
+};
+var writeAutoOpen = (value) => {
+  try {
+    window.localStorage.setItem(AUTO_OPEN_KEY, value ? "1" : "0");
+  } catch {
+  }
+};
+var toolArg = (block, key) => {
+  const call = block?.call;
+  if (typeof call?.argsRaw === "string") {
+    try {
+      const parsed = JSON.parse(call.argsRaw);
+      if (parsed && typeof parsed === "object" && typeof parsed[key] === "string") return parsed[key];
+    } catch {
+    }
+  }
+  const view = block?.args;
+  if (view && typeof view === "object") {
+    try {
+      if (typeof view.text === "function") {
+        const text = view.text(key);
+        if (typeof text === "string" && text !== "") return text;
+      }
+      if (typeof view[key] === "string") return view[key];
+    } catch {
+    }
+  }
+  return void 0;
+};
+var folderName = (dir) => String(dir).replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(dir);
+
+// src/client/ui/vector-css.js
+var VECTOR_CSS = `
+.mv-elevation-legend{padding:12px;border:1px solid var(--mv-line);border-radius:9px;background:var(--mv-glass-strong);font-size:12px;line-height:1.5}
+.mv-elevation-legend p{margin:0 0 8px;color:var(--mv-dim)}
+.mv-elevation-legend .ramp{height:10px;border-radius:4px;background:linear-gradient(90deg,#172466,#147db3 25%,#3dcc99 50%,#fcc951 75%,#f05c4d)}
+.mv-elevation-legend .ticks{display:flex;justify-content:space-between;gap:8px;margin:5px 0 9px;font-variant-numeric:tabular-nums;color:var(--mv-text);font-size:11px}
+.mv-elevation-legend .warning{color:#d48222}
+.mv-elevation-legend .mv-cta{width:100%;font-size:12px}
+.mv-vector-labels{position:absolute;inset:0;z-index:7;pointer-events:none;overflow:hidden}
+.mv-vector-label{position:absolute;box-sizing:border-box;appearance:none;pointer-events:auto;max-width:calc(100% - 16px);margin:0;padding:7px 11px;border:1px solid #cad7e3;border-radius:8px;background:#fcfdff;color:#20344c;font:500 13px/19px "Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 2px 8px #07152926,0 1px 2px #07152914;cursor:pointer;transition:background .14s ease-out,border-color .14s ease-out,box-shadow .14s ease-out}
+.mv-vector-label[hidden]{display:none}
+.mv-vector-label:disabled{pointer-events:none;cursor:default}
+.mv-vector-label[data-state="hover"],.mv-vector-label[data-state="selected"]{border-color:#5796cb;background:#edf6ff;box-shadow:0 0 0 2px #79b6e83d,0 3px 12px #07152933}
+.mv-vector-label:focus-visible{outline:2px solid #5796cb;outline-offset:2px}
+.mv-root[data-mv-scheme="dark"] .mv-vector-label{background:#17212f;color:#edf5ff;border-color:#3c4d63;box-shadow:0 2px 8px #0006}
+.mv-root[data-mv-scheme="dark"] .mv-vector-label:is([data-state="hover"],[data-state="selected"]){background:#223b53;border-color:#79b6e8}
+.mv-vector-hovering .cesium-widget canvas{cursor:pointer}
+.mv-vector-card{position:absolute;left:12px;bottom:48px;z-index:13;box-sizing:border-box;width:min(320px,calc(100% - 24px));max-height:45%;overflow:auto;padding:16px;border:1px solid var(--mv-line);border-radius:12px;background:var(--mv-glass-strong);box-shadow:var(--mv-shadow);font-size:13px;line-height:1.6;animation:mv-fade .16s ease-out}
+.mv-vector-card header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.mv-vector-card .eyebrow{display:block;font-size:11px;color:var(--mv-dim);margin-bottom:3px}
+.mv-vector-card h3{margin:0;font-size:15px;font-weight:600;overflow-wrap:anywhere}
+.mv-vector-card .summary{margin:12px 0;color:var(--mv-text);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.mv-vector-card dl{margin:12px 0}
+.mv-vector-card dl>div{display:grid;grid-template-columns:minmax(60px,1fr) minmax(0,2fr);gap:12px;border-top:1px solid var(--mv-line);padding:6px 0}
+.mv-vector-card dt{color:var(--mv-dim);overflow-wrap:anywhere}
+.mv-vector-card dd{margin:0;overflow-wrap:anywhere}
+.mv-vector-card footer{margin-top:12px;padding-top:10px;border-top:1px solid var(--mv-line);font-size:11px;color:var(--mv-dim)}
+.mv-capturing .mv-vector-card{visibility:hidden}
+.mv-pick{font-size:13px;line-height:1.6}
+.mv-pick td{padding:5px 8px;font-size:12px}
+.mv-analysis .stat{font-size:12.5px;line-height:1.65}
+.mv-analysis .chart text{font-size:10px;font-weight:500}
+.mv-sel-anchor .chip{font-size:12px;padding:4px 8px;border-radius:7px;border-width:1px}
+@media(prefers-reduced-motion:reduce){.mv-vector-label{transition:none}.mv-vector-card{animation:none}}
+`;
+
+// src/client/ui/vision-css.js
+var VISION_CSS = `
+.mv-vision-screen{position:absolute;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;padding:12px;background:var(--mv-scrim);box-sizing:border-box;pointer-events:auto}
+.mv-vision{box-sizing:border-box;display:flex;flex-direction:column;gap:10px;width:min(560px,100%);max-height:100%;overflow:auto;overscroll-behavior:contain;padding:16px;border-radius:14px;background:var(--mv-glass-strong);border:1px solid var(--mv-line);box-shadow:var(--mv-shadow);color:var(--mv-text);outline:none;animation:mv-fade .16s ease-out}
+.mv-vision>*{flex-shrink:0;min-width:0}
+.mv-vision header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.mv-vision h3{margin:0;font-size:15px;line-height:1.4}
+.mv-vision p{margin:0;overflow-wrap:anywhere}
+.mv-vision-note{font-size:12px;line-height:1.6;color:var(--mv-dim)}
+.mv-vision-image{position:relative;width:100%;overflow:hidden;border-radius:8px;background:#0b111a}
+.mv-vision-image img,.mv-vision-image svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.mv-vision-image polygon{fill:#39b7ff30;stroke:#70d8ff;stroke-width:3;stroke-linejoin:round;filter:drop-shadow(0 1px 2px #000)}
+.mv-vision-image circle{fill:#fff;stroke:#092638;stroke-width:2}
+.mv-vision-status{font-size:13px;line-height:1.5}
+.mv-vision-error{font-size:13px;line-height:1.5;color:light-dark(#a52f37,#ffadb4)}
+.mv-vision-actions{display:flex;flex-wrap:wrap;gap:8px}
+.mv-vision-actions .mv-cta{flex:1 1 120px;min-height:38px;font-size:12px}
+.mv-root:has(.mv-vision-screen) :is(.mv-top,.mv-right,.mv-shader,.mv-tour,.mv-scene-details){visibility:hidden;pointer-events:none}
+.mv-root.mv-capturing .mv-vision-screen{visibility:hidden!important}
+`;
+
+// src/client/ui/selection-question-css.js
+var SELECTION_QUESTION_CSS = `
+.mv-selection-question{box-sizing:border-box;min-width:0;margin:2px 0 4px;padding:12px;border:1px solid color-mix(in srgb,var(--mv-accent) 35%,var(--mv-line));border-radius:12px;background:var(--mv-glass-strong);box-shadow:0 3px 12px #00000008}
+.mv-question-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.mv-question-head strong{font-size:13px;font-weight:600;line-height:1.5;overflow-wrap:anywhere}
+.mv-selection-question .mv-question-note{margin:6px 0 10px;font-size:12px;line-height:1.6;color:var(--mv-dim);overflow-wrap:anywhere}
+.mv-question-preview{display:block;width:100%;height:auto;max-height:160px;object-fit:contain;background:#0b1320;border-radius:7px;margin-bottom:10px}
+.mv-question-label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--mv-text)}
+.mv-question-label textarea{box-sizing:border-box;display:block;width:100%;min-width:0;min-height:86px;resize:vertical;max-height:220px;padding:10px;border:1px solid var(--mv-line);border-radius:8px;background:var(--mv-input);color:var(--mv-text);font:inherit;line-height:1.6;outline-offset:2px}
+.mv-question-label textarea:focus-visible{outline:2px solid var(--mv-accent)}
+.mv-question-prompts{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.mv-question-prompts button{appearance:none;min-height:30px;padding:4px 8px;border:1px solid var(--mv-line);border-radius:6px;background:var(--mv-lift);color:var(--mv-text);font:inherit;font-size:11px;cursor:pointer}
+.mv-question-prompts button:hover{border-color:var(--mv-accent)}
+.mv-question-prompts button:focus-visible{outline:2px solid var(--mv-accent);outline-offset:2px}
+.mv-question-image{display:flex;align-items:flex-start;gap:7px;margin:10px 0;font-size:11px;line-height:1.6;color:var(--mv-dim);overflow-wrap:anywhere;cursor:pointer}
+.mv-question-image input{flex:none;margin:3px 0 0;accent-color:var(--mv-accent)}
+.mv-question-actions{display:flex;flex-wrap:wrap;gap:6px}
+.mv-question-actions .mv-cta{flex:1 1 100px;white-space:normal}
+.mv-selection-question .mv-question-status,.mv-selection-question .mv-question-error{margin:10px 0 0;font-size:12px;line-height:1.6;overflow-wrap:anywhere;color:var(--mv-dim)}
+.mv-selection-question .mv-question-error{color:var(--dsw-alias-state-error-primary,#c43b3b)}
+.mv-root:is([data-mv-scheme="dark"],[data-mv-theme="dark"]) .mv-question-error{color:var(--dsw-alias-state-error-primary,#ffa69c)}
+.mv-selection-question button:disabled{opacity:.5;cursor:default}
+@media(pointer:coarse){.mv-question-prompts button,.mv-question-image{min-height:44px}.mv-question-label textarea{font-size:16px}}
+`;
+
+// src/client/ui/css.js
+var CSS = `
+.mv-root{position:relative;flex:1 1 0;min-height:0;overflow:hidden;background:var(--mv-bg);color:var(--mv-text);font:12px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;--mv-bg:var(--dsw-alias-bg-base,#fff);--mv-text:var(--dsw-alias-label-primary,#0f1115);--mv-dim:var(--dsw-alias-label-secondary,#5b6068);--mv-line:var(--dsw-alias-border-l2,#0000001a);--mv-accent:var(--dsw-alias-state-business-primary,#4176e6);--mv-profile-line:#1d4ed8;--mv-profile-design:#c2610a;--mv-lift:var(--dsw-alias-interactive-bg-hover,#2631480f);--mv-glass:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#fff) 88%,transparent);--mv-glass-strong:var(--dsw-alias-bg-layer-1,#fff);--mv-input:var(--dsw-alias-interactive-bg-hover,#2631480f);--mv-shadow:0 8px 28px rgba(15,23,42,.18);--mv-attrib:rgba(255,255,255,.62);--mv-attrib-shadow:0 1px 2px rgba(0,0,0,.6);--mv-overlay:transparent;--mv-scrim:rgba(24,34,50,.28)}
+.mv-root[data-mv-scheme="dark"]{--mv-attrib:rgba(255,255,255,.62);--mv-attrib-shadow:0 1px 2px rgba(0,0,0,.6);--mv-overlay:transparent;--mv-scrim:rgba(3,7,13,.62);color-scheme:dark}
+.mv-root[data-mv-scheme="light"]{color-scheme:light}
+.mv-root[data-mv-theme="dark"]{--mv-bg:#151517;--mv-text:#ebeef2;--mv-dim:#adb2b8;--mv-line:#ffffff1f;--mv-accent:#7aaaff;--mv-profile-line:#8ab4ff;--mv-profile-design:#f0a04b;--mv-lift:#ffffff14;--mv-glass:rgba(21,21,23,.82);--mv-glass-strong:#232324;--mv-input:#ffffff14;--mv-shadow:0 8px 28px rgba(0,0,0,.34);color-scheme:dark}
+.mv-root[data-mv-theme="light"]{--mv-bg:#fff;--mv-text:#0f1115;--mv-dim:#5b6068;--mv-line:#0000001a;--mv-accent:#4176e6;--mv-profile-line:#1d4ed8;--mv-profile-design:#c2610a;--mv-lift:#2631480f;--mv-glass:rgba(255,255,255,.86);--mv-glass-strong:#fff;--mv-input:#2631480f;--mv-shadow:0 8px 28px rgba(15,23,42,.16);color-scheme:light}
+/* DOM fullscreen: the panel root owns the whole screen, so the flex sizing of
+   the slot no longer applies and the floating chrome uses the viewport. */
+.mv-root:fullscreen{position:fixed;inset:0;width:100vw;height:100vh;max-width:none;max-height:none;border-radius:0}
+.mv-globe{position:absolute;inset:0;background:#05080f}
+.mv-globe .cesium-viewer,.mv-globe .cesium-widget,.mv-globe .cesium-widget canvas{width:100%;height:100%}
+.mv-attr{position:absolute;right:10px;bottom:18px;z-index:6;font-size:10px;line-height:1.4;color:var(--mv-attrib);pointer-events:none;text-shadow:var(--mv-attrib-shadow)}
+.mv-credits{position:absolute;right:10px;bottom:2px;max-width:46%;z-index:6;font-size:10px;color:var(--mv-attrib);text-align:right;line-height:1.4;text-shadow:var(--mv-attrib-shadow)}
+.mv-compass{position:absolute;right:12px;bottom:42px;z-index:12;appearance:none;display:flex;align-items:center;justify-content:center;width:58px;height:58px;padding:0;border-radius:50%;border:1px solid var(--mv-line);background:color-mix(in srgb,var(--mv-bg) 72%,transparent);color:var(--mv-text);cursor:pointer;pointer-events:auto;box-shadow:0 4px 16px rgba(15,23,42,.18);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.mv-compass svg{display:block;width:100%;height:100%}
+.mv-compass-rose{transform-origin:28px 28px;transition:transform .08s linear}
+.mv-compass:hover{border-color:var(--mv-accent)}
+.mv-compass:focus-visible{outline:2px solid var(--mv-accent);outline-offset:2px}
+@media (max-width:420px){.mv-compass{width:50px;height:50px;right:8px;bottom:36px}}
+.mv-glass{background:var(--mv-glass);border:.5px solid var(--mv-line);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);box-shadow:var(--mv-shadow)}
+.mv-top{position:absolute;top:10px;left:10px;right:10px;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;z-index:10;pointer-events:none}
+.mv-brand{display:flex;align-items:center;gap:8px;padding:7px 12px;border-radius:11px;pointer-events:auto}
+.mv-brand b{font-size:13px;font-weight:600;letter-spacing:.01em}
+.mv-brand span{font-size:11px;color:var(--mv-dim)}
+.mv-brand b,.mv-brand span{white-space:nowrap}
+.mv-actions{display:flex;align-items:center;gap:2px;padding:4px;border-radius:11px;pointer-events:auto;flex-wrap:wrap;justify-content:flex-end}
+.mv-btn{appearance:none;border:0;background:transparent;color:var(--mv-dim);font:inherit;font-size:12px;line-height:1;padding:7px 9px;border-radius:7px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+.mv-btn:hover{background:color-mix(in srgb,var(--mv-lift) 72%,transparent);color:var(--mv-text)}
+.mv-btn.on{background:color-mix(in srgb,var(--mv-accent) 26%,transparent);color:var(--mv-text)}
+.mv-btn.icon{padding:7px 8px;flex:none}
+.mv-btn:focus-visible{outline:2px solid var(--mv-accent);outline-offset:1px}
+.mv-sep{width:1px;height:17px;background:var(--mv-line);margin:0 3px}
+.mv-menu{position:relative;display:inline-flex}
+.mv-menu-panel{position:absolute;top:calc(100% + 6px);right:0;min-width:206px;padding:4px;border-radius:11px;z-index:20;display:flex;flex-direction:column;gap:1px}
+.mv-menu-item{appearance:none;border:0;background:transparent;color:var(--mv-text);font:inherit;font-size:12px;text-align:left;padding:8px 10px;border-radius:7px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;white-space:nowrap}
+.mv-menu-item:hover{background:color-mix(in srgb,var(--mv-lift) 80%,transparent)}
+.mv-menu-item.on{color:var(--mv-accent)}
+.mv-menu-item .check{font-size:11px}
+.mv-menu-label{padding:4px 10px 2px;font-size:10.5px;line-height:1.4;letter-spacing:.04em;color:var(--mv-dim);white-space:nowrap}
+.mv-menu-item .ellipsis{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mv-urlbar{position:absolute;top:58px;left:0;right:0;margin:0 auto;display:flex;gap:6px;padding:6px;border-radius:11px;z-index:12;width:min(640px,82%)}
+.mv-urlbar input{flex:1;min-width:0;background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:7px;padding:7px 9px;font:inherit;font-size:12px;outline:none}
+.mv-urlbar input:focus{border-color:var(--mv-accent)}
+.mv-urlbar button{appearance:none;border:.5px solid var(--mv-line);background:var(--mv-lift);color:var(--mv-text);font:inherit;font-size:12px;padding:7px 13px;border-radius:7px;cursor:pointer}
+.mv-urlbar button:hover{border-color:var(--mv-accent)}
+/* Right-hand floating column: the analysis card (Agent result) and the layer
+   card share one stack so a new analysis never overlaps the layers list. */
+.mv-right{position:absolute;top:60px;right:10px;width:min(300px,calc(100% - 20px));max-height:calc(100% - 150px);display:flex;flex-direction:column;gap:10px;z-index:9;pointer-events:none;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}
+.mv-right>*{pointer-events:auto;box-sizing:border-box;max-width:100%}
+.mv-card{background:var(--mv-glass);border:.5px solid var(--mv-line);box-shadow:var(--mv-shadow);border-radius:13px}
+/* Workbench resize grips: thin transparent edges, visible only on hover/focus. */
+.mv-resize-handle{position:absolute;z-index:40;touch-action:none;background:transparent;pointer-events:auto}
+.mv-resize-width{top:0;bottom:0;width:8px;cursor:ew-resize}
+.mv-resize-left{left:0}
+.mv-resize-right{right:0}
+.mv-resize-height{left:0;right:0;height:8px;cursor:ns-resize}
+.mv-resize-bottom{bottom:0}
+.mv-resize-corner{right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize}
+.mv-resize-handle:hover,.mv-resize-handle:focus-visible{background:color-mix(in srgb,var(--mv-accent) 28%,transparent);outline:none}
+.mv-resize-handle:focus-visible{box-shadow:inset 0 0 0 1px var(--mv-accent)}
+.mv-tools,.mv-layers,.mv-analysis{position:relative}
+.mv-layers{width:100%;min-height:0;flex:1 1 auto;display:flex;flex-direction:column;border-radius:13px;overflow:hidden}
+/* Tools card: functions (measure / analysis / sun / effects / views) live here,
+   never in the layer card. It caps its height so the layer list keeps room. */
+.mv-tools{width:100%;flex:0 1 auto;min-height:0;max-height:min(52%,400px);display:flex;flex-direction:column;border-radius:13px;overflow:hidden}
+.mv-tools>header{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;font-size:13px;font-weight:600;color:var(--mv-text);border-bottom:.5px solid var(--mv-line);flex-shrink:0}
+.mv-tools .mv-tool-list{overflow:auto;padding:4px 10px 10px;min-height:0;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-gutter:stable}
+.mv-tool-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin:3px 0 6px}
+.mv-tool-grid .mv-cta{padding:6px 8px;font-size:11px}
+/* Box-selection readout inside the Tools card (canvas gesture → area/GeoJSON). */
+.mv-selection{display:flex;flex-direction:column;gap:5px;margin-top:5px}
+.mv-selection .stat{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:11px;color:var(--mv-dim)}
+.mv-selection .stat b{color:var(--mv-text);font-weight:600;font-variant-numeric:tabular-nums}
+.mv-selection-actions{display:flex;gap:5px;flex-wrap:wrap}
+.mv-selection-actions .mv-cta{flex:1;min-width:0;padding:6px 8px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mv-analysis{flex:0 1 auto;min-height:0;max-height:min(72%,460px);width:100%;max-width:100%;display:flex;flex-direction:column;overflow:hidden}
+/* The chart is the first body child now; a docked (narrow) panel still gets the
+   taller cap so the profile thumbnail is never squeezed to zero. */
+.mv-root.mv-docked .mv-analysis{max-height:min(72%,460px)}
+.mv-analysis>header{display:flex;align-items:center;gap:2px;padding:7px 7px 7px 11px;border-bottom:.5px solid var(--mv-line)}
+.mv-analysis>header .title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600}
+.mv-analysis .body{padding:8px 11px 10px;overflow:auto;display:flex;flex-direction:column;gap:5px;min-height:0}
+.mv-analysis .layer{color:var(--mv-dim);font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mv-analysis .stat{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-size:11.5px;line-height:1.5}
+.mv-analysis .stat span{flex:none;color:var(--mv-dim)}
+.mv-analysis .stat b{text-align:right;font-weight:600;font-variant-numeric:tabular-nums;word-break:break-word}
+.mv-analysis .chart{width:100%;height:auto;display:block;margin-top:0;border:.5px solid var(--mv-line);border-radius:8px;background:color-mix(in srgb,var(--mv-bg) 45%,transparent)}
+.mv-analysis .chart text{fill:var(--mv-dim);font-size:8px}
+.mv-analysis .hint{margin:2px 0 0;color:var(--mv-dim);font-size:10px;line-height:1.5}
+.mv-analysis .warnings{margin:0;color:var(--mv-dim);font-size:10px;line-height:1.45;word-break:break-word}
+.mv-analysis .profile-tools{display:flex;flex-direction:column;gap:6px;border-top:.5px solid var(--mv-line);padding-top:7px;margin-top:3px}
+.mv-analysis .profile-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.mv-analysis .profile-row select,.mv-analysis .profile-row input{background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:6px;padding:4px 6px;font:inherit;font-size:11px;min-width:0}
+.mv-analysis .profile-width{display:inline-flex;align-items:center;gap:4px;color:var(--mv-dim);font-size:10.5px}
+.mv-analysis .profile-width input{width:52px}
+.mv-analysis .profile-row .mv-cta{flex:1;padding:5px 6px;font-size:10.5px;white-space:nowrap}
+.mv-analysis .profile-note{margin:0;color:var(--mv-dim);font-size:9.5px;line-height:1.45}
+.mv-analysis .profile-chart-thumb{appearance:none;display:flex;flex-direction:column;gap:2px;width:100%;padding:0;border:0;background:transparent;text-align:right;cursor:zoom-in;flex:none}
+.mv-analysis .profile-chart-hint{font-size:9.5px;color:var(--mv-dim)}
+.mv-chart-modal{position:fixed;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(10,18,30,.55)}
+.mv-chart-dialog{width:min(980px,94vw);max-height:90vh;display:flex;flex-direction:column;border-radius:14px;overflow:hidden;background:var(--mv-glass-strong);border:.5px solid var(--mv-line);box-shadow:var(--mv-shadow)}
+.mv-chart-dialog>header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:.5px solid var(--mv-line);font-size:13px;font-weight:600}
+.mv-chart-body{padding:12px;overflow:auto;background:#fff}
+.mv-chart-body img{display:block;width:100%;height:auto}
+.mv-chart-actions{display:flex;align-items:center;gap:8px;padding:10px 14px;border-top:.5px solid var(--mv-line);flex-wrap:wrap}
+.mv-chart-note{margin-left:auto;font-size:9.5px;color:var(--mv-dim)}
+.mv-layer-tabs{display:flex;gap:2px;padding:6px 8px 4px;border-bottom:.5px solid var(--mv-line)}
+.mv-layer-tab{appearance:none;border:0;background:transparent;color:var(--mv-dim);font:inherit;font-size:11.5px;font-weight:600;padding:6px 10px;border-radius:7px;cursor:pointer;flex:1;white-space:nowrap}
+.mv-layer-tab.on{background:color-mix(in srgb,var(--mv-accent) 16%,transparent);color:var(--mv-text)}
+.mv-layer-tab:focus-visible{outline:2px solid var(--mv-accent);outline-offset:1px}
+.mv-layer-list[hidden]{display:none}
+.mv-sun{margin:8px 4px 4px;padding:8px;border:.5px solid var(--mv-line);border-radius:9px;background:color-mix(in srgb,var(--mv-bg) 40%,transparent);display:flex;flex-direction:column;gap:6px}
+.mv-sun-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px}
+.mv-sun-toggle{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;color:var(--mv-dim);cursor:pointer}
+.mv-sun-row{display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--mv-dim)}
+.mv-sun-row input[type=date]{background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:6px;padding:3px 5px;font:inherit;font-size:10.5px;min-width:0}
+.mv-sun-row select{background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:6px;padding:3px 5px;font:inherit;font-size:10.5px;min-width:0;flex:1}
+.mv-sun-clock{margin-left:auto;font-variant-numeric:tabular-nums}
+.mv-sun-range{width:100%}
+.mv-sun-readout{display:flex;gap:10px;font-size:10.5px;color:var(--mv-dim);font-variant-numeric:tabular-nums}
+.mv-sun-check{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;color:var(--mv-dim);cursor:pointer}
+.mv-sun-note{margin:0;font-size:9.5px;line-height:1.45;color:var(--mv-dim)}
+.mv-sun-zone{font-size:10px;color:var(--mv-dim);font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mv-sun-note.mv-sun-night{color:color-mix(in srgb,var(--mv-dim) 70%,var(--mv-accent) 30%)}
+.mv-sun-note.mv-sun-alert{color:var(--mv-accent)}
+/* Shader workbench (B3): one compact card on the left, never wider than 320px. */
+.mv-shader{position:absolute;top:60px;left:10px;width:min(340px,calc(100% - 20px));max-height:calc(100% - 150px);z-index:14;display:flex;flex-direction:column;overflow:hidden;border-radius:14px;--shader-mint:#3ddc97;background:color-mix(in srgb,var(--mv-glass-strong) 94%,#0a0f15 6%);backdrop-filter:blur(14px) saturate(1.08);-webkit-backdrop-filter:blur(14px) saturate(1.08);border:.5px solid color-mix(in srgb,var(--mv-line) 65%,transparent);box-shadow:0 24px 64px rgba(2,8,20,.35)}.mv-shader>header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:.5px solid var(--mv-line);background:linear-gradient(180deg,color-mix(in srgb,var(--shader-mint) 7%,transparent),transparent)}
+.mv-shader>header .title{flex:none;font-size:13px;font-weight:650;letter-spacing:.01em}
+.mv-shader>header .subtitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--mv-dim)}
+.mv-shader .body{padding:12px 13px 14px;overflow:auto;display:flex;flex-direction:column;gap:11px;min-height:0}
+.mv-shader .field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.mv-shader .field label{font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:color-mix(in srgb,var(--mv-dim) 88%,var(--mv-text))}
+.mv-shader .field select,.mv-shader .field input{background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:8px;padding:7px 9px;font:inherit;font-size:12.5px;outline:none;min-width:0}
+.mv-shader .field select:focus,.mv-shader .field input:focus{border-color:var(--shader-mint);box-shadow:0 0 0 2px color-mix(in srgb,var(--shader-mint) 18%,transparent)}
+.mv-shader .target-line{margin:0;font-size:11px;line-height:1.45;color:var(--mv-dim)}
+.mv-shader .params{display:grid;grid-template-columns:1fr;gap:9px}
+.mv-shader .param{display:flex;flex-direction:column;gap:4px}
+.mv-shader .param-head label{font-size:11px;color:var(--mv-dim)}
+.mv-shader .param-controls{display:grid;grid-template-columns:1fr 62px;gap:7px;align-items:center}
+.mv-shader .param .slider{appearance:none;-webkit-appearance:none;width:100%;height:4px;border-radius:3px;background:linear-gradient(90deg,color-mix(in srgb,var(--shader-mint) 55%,transparent),color-mix(in srgb,var(--shader-mint) 18%,transparent));outline:none;margin:0}
+.mv-shader .param .slider::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:13px;height:13px;border-radius:50%;background:var(--shader-mint);border:2px solid #0b1512;box-shadow:0 1px 4px rgba(0,0,0,.35);cursor:pointer}
+.mv-shader .param .slider::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:var(--shader-mint);border:2px solid #0b1512;cursor:pointer}
+.mv-shader .param .number{padding:5px 6px;text-align:right;font-size:11.5px}
+.mv-shader .presets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:1fr;gap:8px}
+.mv-shader .preset{position:relative;display:flex;flex-direction:column;gap:5px;appearance:none;border:.5px solid var(--mv-line);background:color-mix(in srgb,var(--mv-input) 82%,transparent);color:var(--mv-dim);font:inherit;font-size:11px;padding:5px;border-radius:9px;cursor:pointer;text-align:left;min-width:0}
+.mv-shader .preset .thumb{display:block;height:48px;flex-shrink:0;border-radius:6px;overflow:hidden;background:#0a1018;border:.5px solid color-mix(in srgb,var(--mv-line) 60%,transparent)}
+.mv-shader .preset .thumb-svg{display:block;width:100%;height:100%}
+.mv-shader .preset .preset-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:1.5;color:var(--mv-dim)}
+.mv-shader .preset:hover{border-color:color-mix(in srgb,var(--shader-mint) 40%,var(--mv-line));color:var(--mv-text)}
+.mv-shader .preset.on{border-color:var(--shader-mint);background:color-mix(in srgb,var(--shader-mint) 12%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--shader-mint) 55%,transparent),0 6px 18px rgba(0,0,0,.25);color:var(--mv-text)}
+.mv-shader .preset.on .preset-name{color:var(--mv-text);font-weight:600}
+.mv-shader .order-badge{position:absolute;top:6px;right:6px;min-width:16px;height:16px;padding:0 3px;border-radius:5px;background:var(--shader-mint);color:#04241a;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.mv-shader .order{display:flex;flex-direction:column;gap:3px;border:.5px dashed color-mix(in srgb,var(--mv-line) 70%,transparent);border-radius:9px;padding:6px 7px}
+.mv-shader .order-item{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--mv-text)}
+.mv-shader .order-item .index{width:15px;height:15px;border-radius:4px;background:color-mix(in srgb,var(--shader-mint) 22%,transparent);color:var(--shader-mint);font-size:10px;display:flex;align-items:center;justify-content:center;flex:none}
+.mv-shader .order-item .order-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mv-shader .order-item .mv-icon-btn{width:22px;height:22px;font-size:12px}
+.mv-shader .order-item .mv-icon-btn:disabled{opacity:.3;cursor:default}
+.mv-shader .live-row{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--mv-dim);cursor:pointer;user-select:none}
+.mv-shader .live-row input{accent-color:var(--shader-mint);width:14px;height:14px;margin:0}
+.mv-shader .row{display:flex;gap:7px}
+.mv-shader .row .mv-cta{flex:1;min-width:0;padding:7px 8px;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mv-shader .row .mv-cta.on{border-color:var(--shader-mint);color:var(--shader-mint);background:color-mix(in srgb,var(--shader-mint) 12%,transparent)}
+.mv-shader .row .mv-cta:disabled{opacity:.45;cursor:not-allowed}
+.mv-shader .active{display:flex;flex-direction:column;gap:5px;border-top:.5px solid var(--mv-line);padding-top:9px}
+.mv-shader .active b{font-size:10px;letter-spacing:.06em;color:var(--mv-dim);font-weight:600;text-transform:uppercase}
+.mv-shader .active .item{display:flex;align-items:baseline;gap:6px;font-size:11px;line-height:1.4;min-width:0}
+.mv-shader .active .item span:first-child{min-width:0;max-width:42%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mv-text)}
+.mv-shader .applied-tag{flex:none;font-size:9px;letter-spacing:.04em;color:#04241a;background:color-mix(in srgb,var(--shader-mint) 80%,transparent);border-radius:4px;padding:1px 4px}
+.mv-shader .active .item em{flex:1;min-width:0;font-style:normal;color:var(--mv-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
+.mv-shader .empty{color:var(--mv-dim);font-size:11px}
+.mv-shader .hint{margin:0;color:var(--mv-dim);font-size:10.5px;line-height:1.5}
+.mv-layers>header{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;font-size:13px;font-weight:600;letter-spacing:0;color:var(--mv-text);border-bottom:.5px solid var(--mv-line)}
+.mv-layers>header .mv-icon-btn{width:26px;height:26px;font-size:13px}
+.mv-layer-list{overflow:auto;padding:4px 10px 12px;min-height:0;overscroll-behavior:contain;scrollbar-width:thin}
+.mv-layer{display:flex;align-items:center;gap:2px;padding:5px 6px;border-radius:8px}
+.mv-layer:hover{background:color-mix(in srgb,var(--mv-lift) 64%,transparent)}
+.mv-layer .mv-warn{flex:none;color:#f0b84b;font-size:12px;line-height:1;cursor:help;padding:0 2px}
+.mv-layer .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;cursor:pointer}
+.mv-layer.off .name{color:var(--mv-dim);text-decoration:line-through}
+.mv-layer.has-shader{cursor:pointer;border-left:2px solid color-mix(in srgb,#3ddc97 70%,transparent);box-sizing:border-box}
+.mv-layer.has-shader:hover{background:color-mix(in srgb,#3ddc97 8%,transparent)}
+.mv-layer.has-shader .name{cursor:default}
+.mv-layer .mv-shader-edit{color:#3ddc97}
+.mv-layer .mv-shader-edit:hover{background:color-mix(in srgb,#3ddc97 18%,transparent);color:#7ff0c4}
+.mv-icon-btn{appearance:none;border:0;background:transparent;color:var(--mv-dim);width:26px;height:26px;border-radius:7px;cursor:pointer;font:inherit;font-size:14px;line-height:1;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.mv-layer{gap:3px;padding:5px 7px}
+.mv-layer .mv-icon-btn{font-size:15px}
+/* Layer panel v1.6: four groups (L1 terrain / L2 basemap / L3 raster / L4 vector)
+   plus the 3D Tiles list. */
+.mv-group{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:13px 4px 5px;margin-top:3px;border-top:.5px solid var(--mv-line)}
+.mv-group:first-child{border-top:0;margin-top:0;padding-top:9px}
+.mv-group-title{min-width:0;font-size:11px;line-height:1.4;font-weight:600;letter-spacing:0;color:var(--mv-dim)}
+.mv-layers .mv-layer{min-height:30px;box-sizing:border-box;padding:5px 8px}
+.mv-layers .mv-layer .name{font-size:12px;line-height:1.45;font-weight:400}
+.mv-choice{appearance:none;width:100%;text-align:left;border:1px solid transparent;background:transparent;color:var(--mv-text);font:inherit;cursor:pointer}
+.mv-choice .tick{color:var(--mv-accent);font-size:12px;font-weight:600;flex:none}
+.mv-choice.on{background:color-mix(in srgb,var(--mv-accent) 10%,transparent);border-color:color-mix(in srgb,var(--mv-accent) 18%,transparent)}
+.mv-choice.on .name{font-weight:600}
+.mv-choice:focus-visible,.mv-layers .mv-cta:focus-visible,.mv-layers .mv-icon-btn:focus-visible{outline:2px solid var(--mv-accent);outline-offset:1px}
+.mv-group .mv-cta{flex:none;font-size:11px;padding:5px 8px}
+.mv-opacity{width:64px;flex:none;accent-color:var(--mv-accent)}
+.mv-overlay-row{gap:2px}
+.mv-none{padding:6px 8px 8px;font-size:11px;line-height:1.5;color:var(--mv-dim)}
+.mv-terrain-error{display:flex;align-items:flex-start;gap:6px;margin:2px 6px 6px;padding:7px 9px;border-radius:8px;background:color-mix(in srgb,#f0b84b 14%,transparent);border:.5px solid color-mix(in srgb,#f0b84b 38%,transparent);color:color-mix(in srgb,#f0b84b 65%,var(--mv-text))}
+.mv-terrain-error span{flex:1;min-width:0}
+.mv-terrain-error .mv-icon-btn{width:22px;height:22px;font-size:13px;flex:none}
+.mv-overlay-form{border:.5px solid var(--mv-line);border-radius:8px;padding:8px;margin:2px 4px 6px;display:flex;flex-direction:column;gap:6px;background:color-mix(in srgb,var(--mv-lift) 40%,transparent)}
+.mv-overlay-form .mv-field{display:flex;flex-direction:column;gap:3px}
+.mv-overlay-form .mv-field label{font-size:10px;color:var(--mv-dim)}
+.mv-overlay-form input,.mv-overlay-form select{background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:6px;padding:5px 7px;font:inherit;font-size:11px;min-width:0}
+.mv-icon-btn:hover{background:color-mix(in srgb,var(--mv-lift) 82%,transparent);color:var(--mv-text)}
+.mv-icon-btn.on{color:var(--mv-accent)}
+.mv-hud{position:absolute;left:10px;bottom:10px;z-index:9;padding:8px 11px;border-radius:11px;display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--mv-dim);max-width:min(640px,calc(100% - 20px));white-space:nowrap;pointer-events:none}
+.mv-hud .row{display:flex;gap:10px;flex-wrap:nowrap;align-items:baseline;min-width:0;overflow:hidden}
+.mv-hud .row>span{flex:none;white-space:nowrap}
+.mv-hud b{color:var(--mv-text);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.mv-pick{position:absolute;right:10px;bottom:10px;width:322px;max-height:44%;display:flex;flex-direction:column;z-index:13;border-radius:12px;overflow:hidden}
+.mv-pick>header{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;font-size:11px;color:var(--mv-dim);border-bottom:.5px solid var(--mv-line)}
+.mv-pick table{width:100%;border-collapse:collapse;font-size:11px;overflow:auto;display:block}
+.mv-pick td{padding:3px 9px;vertical-align:top;border-top:.5px solid var(--mv-line);word-break:break-all}
+.mv-pick td:first-child{color:var(--mv-dim);width:38%}
+.mv-measure{position:absolute;left:0;right:0;margin:0 auto;width:max-content;bottom:16px;z-index:11;padding:7px 14px;border-radius:999px;font-size:12px;font-weight:500;line-height:1.35;color:var(--mv-text);white-space:nowrap;pointer-events:none;display:flex;align-items:center;gap:10px;font-variant-numeric:tabular-nums;background:color-mix(in srgb,var(--mv-glass-strong) 94%,transparent);border:.5px solid color-mix(in srgb,var(--mv-line) 80%,transparent);box-shadow:0 6px 18px rgba(0,0,0,.22);backdrop-filter:none;-webkit-backdrop-filter:none}
+.mv-measure-end{pointer-events:auto;appearance:none;border:.5px solid var(--mv-line);background:var(--mv-lift);color:var(--mv-text);font:inherit;font-size:11px;padding:3px 10px;border-radius:999px;cursor:pointer}
+.mv-measure-end:hover{border-color:var(--mv-accent);background:color-mix(in srgb,var(--mv-accent) 20%,transparent)}
+.mv-toast{position:absolute;left:0;right:0;margin:0 auto;width:max-content;bottom:64px;z-index:40;background:var(--mv-glass-strong);border:.5px solid var(--mv-line);color:var(--mv-text);padding:8px 14px;border-radius:9px;font-size:12px;max-width:72%;word-break:break-all;box-shadow:var(--mv-shadow)}
+.mv-overlay{position:absolute;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--mv-overlay);pointer-events:none}
+.mv-overlay.dim{background:var(--mv-scrim)}
+.mv-empty{position:relative;display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;max-width:470px;pointer-events:auto;padding:24px 28px;border-radius:16px;background:var(--mv-glass-strong);border:.5px solid var(--mv-line);box-shadow:0 24px 64px var(--mv-shadow)}
+.mv-empty .mv-empty-close{position:absolute;top:8px;right:8px;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:none;border-radius:7px;background:transparent;color:var(--mv-dim);font-size:14px;line-height:1;cursor:pointer;transition:background .12s,color .12s}
+.mv-empty .mv-empty-close:hover{background:color-mix(in srgb,var(--mv-lift) 80%,transparent);color:var(--mv-text)}
+.mv-empty .mv-empty-close:focus-visible{outline:2px solid var(--mv-accent);outline-offset:1px}
+.mv-empty h2{margin:0;font-size:17px;font-weight:600;letter-spacing:.01em;color:var(--mv-text)}
+.mv-empty p{margin:0;color:var(--mv-dim);font-size:12px;line-height:1.75}
+.mv-empty .buttons{display:flex;gap:8px;margin-top:2px}
+.mv-cta{appearance:none;border:.5px solid var(--mv-line);background:var(--mv-lift);color:var(--mv-text);font:inherit;font-size:12px;padding:8px 16px;border-radius:9px;cursor:pointer;transition:background .15s ease,border-color .15s ease}
+.mv-cta.primary{background:color-mix(in srgb,var(--mv-accent) 20%,transparent);border-color:color-mix(in srgb,var(--mv-accent) 45%,transparent)}
+.mv-cta:hover{border-color:var(--mv-accent);background:color-mix(in srgb,var(--mv-accent) 26%,transparent)}
+.mv-cta:focus-visible{outline:2px solid var(--mv-accent);outline-offset:1px}
+.mv-cta:disabled{opacity:.45;cursor:not-allowed}
+.mv-spinner{width:24px;height:24px;border-radius:50%;border:2px solid rgba(120,160,255,.22);border-top-color:var(--mv-accent);animation:mv-spin .9s linear infinite}
+@keyframes mv-spin{to{transform:rotate(360deg)}}
+.mv-overlay.dim:has(>.mv-empty>.mv-spinner){background:color-mix(in srgb,var(--mv-scrim) 42%,transparent)}
+.mv-overlay.dim>.mv-empty:has(>.mv-spinner){box-sizing:border-box;width:min(290px,100%);padding:30px 24px 26px;gap:22px;border-radius:22px;background:color-mix(in srgb,var(--mv-glass-strong) 94%,transparent);border-color:color-mix(in srgb,#8bb6dc 20%,transparent);box-shadow:0 12px 40px rgba(62,103,143,.1);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+.mv-overlay.dim>.mv-empty:has(>.mv-spinner) p{font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:12px;font-weight:500;line-height:1.6;letter-spacing:.02em;color:var(--mv-dim)}
+.mv-overlay.dim>.mv-empty>.mv-spinner{position:relative;box-sizing:border-box;flex:0 0 80px;width:80px!important;height:80px!important;min-width:80px;min-height:80px;max-width:80px;max-height:80px;aspect-ratio:1;overflow:hidden;isolation:isolate;border:0;border-radius:50%!important;corner-shape:round!important;clip-path:circle(50%);background:#e2f2fd;box-shadow:none;animation:none}
+.mv-overlay.dim>.mv-empty>.mv-spinner::before,.mv-overlay.dim>.mv-empty>.mv-spinner::after{content:none}
+.mv-loading-globe{display:block;width:80px!important;height:80px!important;border:0;border-radius:50%!important;corner-shape:round!important;clip-path:circle(50%)}
+.mv-modal{position:absolute;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;background:var(--mv-scrim);padding:20px}
+.mv-dialog{width:min(740px,94%);max-height:86%;display:flex;flex-direction:column;border-radius:14px;overflow:hidden;background:var(--mv-glass-strong);border:.5px solid var(--mv-line);box-shadow:0 24px 64px var(--mv-shadow)}
+.mv-dialog>header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;border-bottom:.5px solid var(--mv-line);font-size:13px;font-weight:600}
+.mv-tabs{display:flex;gap:4px;padding:8px 12px 0;border-bottom:.5px solid var(--mv-line)}
+.mv-tab{appearance:none;border:0;background:transparent;color:var(--mv-dim);font:inherit;font-size:12px;padding:8px 12px;border-radius:8px 8px 0 0;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
+.mv-tab:hover{color:var(--mv-text)}
+.mv-tab.on{color:var(--mv-text);border-bottom-color:var(--mv-accent)}
+.mv-tab:focus-visible{outline:2px solid var(--mv-accent);outline-offset:1px}
+.mv-dialog .body{padding:12px 14px;overflow:auto;display:flex;flex-direction:column;gap:8px}
+.mv-note{margin:0 0 2px;color:var(--mv-dim);font-size:11px;line-height:1.65}
+.mv-src{display:flex;align-items:center;gap:8px;padding:8px 10px;border:.5px solid var(--mv-line);border-radius:9px;background:color-mix(in srgb,var(--mv-bg) 55%,transparent)}
+.mv-src .radio{width:16px;height:16px;flex:none;border-radius:50%;border:1.5px solid var(--mv-line);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.mv-src .radio.on{border-color:var(--mv-accent)}
+.mv-src .radio.on::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--mv-accent)}
+.mv-src .meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.mv-src .meta b{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mv-src .meta span{font-size:10.5px;color:var(--mv-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mv-src .badge{font-size:10px;padding:1px 6px;border-radius:999px;border:.5px solid var(--mv-line);color:var(--mv-dim);flex:none}
+.mv-form{border:.5px solid var(--mv-line);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:8px;background:color-mix(in srgb,var(--mv-bg) 42%,transparent)}
+.mv-form .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.mv-field{display:flex;flex-direction:column;gap:3px;min-width:0}
+.mv-field label{font-size:10.5px;color:var(--mv-dim)}
+.mv-field input,.mv-field select{background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:6px;padding:6px 8px;font:inherit;font-size:12px;outline:none;min-width:0}
+.mv-field input:focus,.mv-field select:focus{border-color:var(--mv-accent)}
+.mv-field.check{flex-direction:row;align-items:center;gap:7px}
+.mv-field.check label{font-size:12px;color:var(--mv-text);cursor:pointer}
+.mv-field.check input{appearance:auto;width:13px;height:13px;padding:0;margin:0}
+.mv-dialog .footer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-top:.5px solid var(--mv-line)}
+.mv-dialog .footer .right{display:flex;gap:8px}
+
+.mv-seg{display:flex;gap:2px;padding:3px;border:.5px solid var(--mv-line);border-radius:9px;background:var(--mv-input)}
+.mv-seg button{appearance:none;border:0;background:transparent;color:var(--mv-dim);font:inherit;font-size:11.5px;padding:6px 12px;border-radius:6px;cursor:pointer;flex:1}
+.mv-seg button.on{background:color-mix(in srgb,var(--mv-accent) 22%,transparent);color:var(--mv-text)}
+.mv-seg button:focus-visible,.mv-icon-btn:focus-visible{outline:2px solid var(--mv-accent);outline-offset:1px}
+/* Docked inside the session right sidebar: fill the tab body, tighten chrome. */
+/* The host already draws the tab strip right above this body, so the floating
+   toolbar keeps a visible gap instead of hugging it; the layer card follows the
+   same offset so the two never collide when the action row wraps. */
+.mv-root.mv-docked{container-type:inline-size;margin-top:9px}
+.mv-root.mv-docked .mv-top{top:20px;left:20px;right:20px;gap:8px}
+.mv-root.mv-docked .mv-brand{padding:6px 10px;flex:none;gap:6px}
+.mv-root.mv-docked .mv-actions{gap:0;padding:3px;flex:0 1 auto;max-width:100%;margin-left:auto;min-width:0;row-gap:2px}
+.mv-root.mv-docked .mv-right{top:96px;right:20px;width:min(300px,calc(100% - 40px));max-height:calc(100% - 250px)}
+.mv-root.mv-docked .mv-shader{top:96px;left:20px;width:min(320px,calc(100% - 40px));max-height:calc(100% - 250px)}
+.mv-root.mv-docked .mv-dialog{width:min(680px,96%)}
+/* Narrow docked panes: the host tab already shows the panel title, so drop the
+   duplicated brand title, then the status text, then the whole brand, keeping
+   the action row on one line as long as possible. */
+@container (max-width: 900px){
+  .mv-root.mv-docked .mv-brand b{display:none}
+}
+@container (max-width: 760px){
+  .mv-root.mv-docked .mv-actions .mv-btn{padding:6px 8px}
+  .mv-root.mv-docked .mv-actions .mv-sep{margin:0 1px}
+  .mv-root.mv-docked .mv-actions .mv-btn.icon{padding:7px 6px}
+}
+@container (max-width: 640px){
+  .mv-root.mv-docked .mv-brand span{display:none}
+  .mv-root.mv-docked .mv-brand{padding:6px 8px}
+}
+@container (max-width: 540px){
+  .mv-root.mv-docked .mv-brand{display:none}
+  .mv-root.mv-docked .mv-actions{justify-content:flex-end}
+}
+/* 320px-wide docks: drop the separators and extra padding so the action row
+   wraps cleanly instead of overflowing the pane. */
+@container (max-width: 420px){
+  .mv-root.mv-docked .mv-top{left:12px;right:12px;gap:6px}
+  .mv-root.mv-docked .mv-actions .mv-btn{padding:6px 7px}
+  .mv-root.mv-docked .mv-actions .mv-sep{display:none}
+  .mv-root.mv-docked .mv-actions .mv-btn.icon{padding:7px 6px}
+  .mv-root.mv-docked .mv-layers{top:92px;right:12px;width:min(284px,calc(100% - 24px))}
+  .mv-root.mv-docked .mv-right{top:92px;right:12px;width:min(300px,calc(100% - 24px));max-height:calc(100% - 236px)}
+  .mv-root.mv-docked .mv-right .mv-layers{position:static;top:auto;right:auto;width:100%;max-height:none}
+  .mv-root.mv-docked .mv-right .mv-analysis{max-width:100%}
+  .mv-root.mv-docked .mv-tools{max-height:min(48%,360px)}
+  .mv-root.mv-docked .mv-shader{top:92px;left:12px;width:min(320px,calc(100% - 24px));max-height:calc(100% - 236px)}
+}
+/* Snapshot mode: the picture is meant to be clean, so every overlay is hidden. */
+.mv-root.mv-capturing .mv-top,.mv-root.mv-capturing .mv-urlbar,.mv-root.mv-capturing .mv-right,.mv-root.mv-capturing .mv-shader,.mv-root.mv-capturing .mv-layers,.mv-root.mv-capturing .mv-analysis,.mv-root.mv-capturing .mv-hud,.mv-root.mv-capturing .mv-attr,.mv-root.mv-capturing .mv-credits,.mv-root.mv-capturing .mv-pick,.mv-root.mv-capturing .mv-measure,.mv-root.mv-capturing .mv-toast,.mv-root.mv-capturing .mv-select,.mv-root.mv-capturing .mv-sel-anchor,.mv-root.mv-capturing .mv-sel-hint,.mv-root.mv-capturing .mv-tour,.mv-root.mv-capturing .mv-scene-details,.mv-root.mv-capturing .mv-overlay,.mv-root.mv-capturing .mv-compass,.mv-root.mv-capturing .mv-modal{visibility:hidden!important}
+.mv-about{display:flex;flex-direction:column;gap:12px;padding:2px 0;font-size:12px}
+.mv-about .intro{margin:0;color:var(--mv-dim);line-height:1.75}
+.mv-about .row{display:flex;gap:12px;align-items:baseline}
+.mv-about .row .key{width:76px;flex:none;color:var(--mv-dim);font-size:11px}
+.mv-about a{color:var(--mv-accent);text-decoration:none;word-break:break-all}
+.mv-about a:hover{text-decoration:underline}
+.mv-about .team{display:flex;flex-direction:column;gap:1px}
+.mv-about .team small{color:var(--mv-dim);font-size:10.5px}
+.mv-toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px;border:.5px solid var(--mv-line);border-radius:9px;background:color-mix(in srgb,var(--mv-bg) 55%,transparent)}
+.mv-toggle .text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.mv-toggle .text b{font-size:12px;font-weight:600}
+.mv-toggle .text span{color:var(--mv-dim);font-size:10.5px;line-height:1.5}
+.mv-toggle input{appearance:auto;width:15px;height:15px;flex:none;margin:0;cursor:pointer}
+/* Local path authorisation dialog: narrower than the settings dialog, with
+   labelled path rows so the user sees exactly which folder is granted. */
+.mv-access{width:min(560px,94%)}
+.mv-access-path{display:flex;flex-direction:column;gap:6px;border:.5px solid var(--mv-line);border-radius:9px;padding:9px 11px;background:color-mix(in srgb,var(--mv-bg) 42%,transparent)}
+.mv-access-path .row{display:flex;gap:10px;align-items:baseline;min-width:0}
+.mv-access-path .key{flex:none;width:54px;font-size:10.5px;color:var(--mv-dim)}
+.mv-access-path code{flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;line-height:1.55;color:var(--mv-text);word-break:break-all;user-select:text}
+.mv-access .mv-note b{color:var(--mv-text);font-weight:600}
+.mv-access .footer .right{margin-left:auto}
+.mv-health{width:min(680px,94%)}
+.mv-health-loading{display:flex;flex-direction:column;align-items:center;gap:12px;padding:18px 0}
+.mv-health-rows{display:flex;flex-direction:column;gap:5px}
+.mv-health-rows .row{display:flex;gap:10px;font-size:12px;line-height:1.5}
+.mv-health-rows .key{width:112px;flex:none;color:var(--mv-dim);font-size:11px}
+.mv-health-rows .value{min-width:0;word-break:break-all}
+.mv-health-section{display:flex;flex-direction:column;gap:6px;border-top:.5px solid var(--mv-line);padding-top:8px}
+.mv-health-section>b{font-size:12px}
+.mv-health-runtime{font-size:11.5px;color:var(--mv-dim);line-height:1.6}
+.mv-health .issues{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px;max-height:220px;overflow:auto}
+.mv-health .issues li{display:flex;gap:8px;align-items:baseline;font-size:11.5px;line-height:1.55}
+.mv-health .issues .badge{flex:none;font-size:10px;padding:1px 6px;border-radius:999px;border:.5px solid var(--mv-line);color:var(--mv-dim)}
+.mv-health .issues .lvl-error .badge{color:#ff8b8b;border-color:rgba(255,139,139,.45)}
+.mv-health .issues .lvl-warn .badge{color:#ffc46b;border-color:rgba(255,196,107,.45)}
+.mv-health .issues code{flex:none;color:var(--mv-accent);font-size:10.5px}
+.mv-health .issues .msg{color:var(--mv-dim);word-break:break-word}
+.mv-health-path{display:flex;align-items:center;gap:8px;border-top:.5px solid var(--mv-line);padding-top:8px;font-size:11px}
+.mv-health-path .key{flex:none;color:var(--mv-dim)}
+.mv-health-path code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mv-text);direction:rtl;text-align:left}
+/* Narrow panes: keep the primary cursor/elevation readout on one line and drop
+   secondary telemetry instead of letting every glyph wrap into a vertical column. */
+@container (max-width: 560px){
+  .mv-root.mv-docked .mv-hud .mv-hud-camera,.mv-root.mv-docked .mv-hud .mv-hud-heading{display:none}
+  .mv-root.mv-docked .mv-hud .mv-hud-layer{display:none}
+}
+@container (max-width: 420px){
+  .mv-root.mv-docked .mv-hud{padding:6px 9px;font-size:10.5px;gap:2px}
+  .mv-root.mv-docked .mv-hud .mv-hud-fps{display:none}
+}
+@media (max-width: 760px){
+  .mv-hud .mv-hud-camera,.mv-hud .mv-hud-heading,.mv-hud .mv-hud-layer{display:none}
+}
+@media (max-width: 480px){
+  .mv-hud{padding:6px 9px;font-size:10.5px;gap:2px}
+  .mv-hud .mv-hud-fps{display:none}
+}
+/* v1.7 P0 — the scene as an instrument: a restrained vignette instead of more
+   chrome, a selection card with corner brackets, and the tour story bar. */
+.mv-root::after{content:"";position:absolute;inset:0;z-index:3;pointer-events:none;background:radial-gradient(115% 115% at 50% 46%,rgba(3,7,13,0) 56%,rgba(3,7,13,.26) 100%)}
+.mv-root[data-mv-theme="light"]::after{background:radial-gradient(115% 115% at 50% 46%,rgba(24,34,50,0) 58%,rgba(24,34,50,.10) 100%)}
+.mv-root.mv-capturing::after{display:none}
+.mv-sel-anchor{position:absolute;left:0;top:0;width:0;height:0;z-index:8;pointer-events:none}
+.mv-sel-anchor .c{position:absolute;width:11px;height:11px;border:1.5px solid #7dd3fc;filter:drop-shadow(0 1px 3px rgba(0,0,0,.45))}
+.mv-sel-anchor .c.tl{left:-26px;top:-26px;border-right:0;border-bottom:0}
+.mv-sel-anchor .c.tr{left:15px;top:-26px;border-left:0;border-bottom:0}
+.mv-sel-anchor .c.bl{left:-26px;top:15px;border-right:0;border-top:0}
+.mv-sel-anchor .c.br{left:15px;top:15px;border-left:0;border-top:0}
+.mv-sel-anchor .leader{position:absolute;left:0;top:14px;width:1px;height:52px;background:linear-gradient(180deg,rgba(125,211,252,.9),rgba(125,211,252,.02))}
+.mv-sel-anchor .chip{position:absolute;left:8px;top:38px;padding:2px 6px;border-radius:5px;background:rgba(6,12,20,.78);color:#d8ecff;font:inherit;font-size:10.5px;font-variant-numeric:tabular-nums;white-space:nowrap;border:.5px solid rgba(125,211,252,.35)}
+.mv-select{position:absolute;box-sizing:border-box;left:0;right:0;margin:0 auto;bottom:18px;z-index:12;width:min(360px,calc(100% - 24px));max-height:calc(100% - 132px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:9px;animation:mv-fade .16s cubic-bezier(.16,1,.3,1)}
+.mv-scene-details{position:absolute;top:64px;right:12px;z-index:30;width:min(360px,calc(100% - 24px));max-height:calc(100% - 130px);overflow:auto;border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;animation:mv-fade .16s ease-out}
+.mv-scene-details>header{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:600;color:var(--mv-text)}
+.mv-sd-section{display:flex;flex-direction:column;gap:4px;border-top:.5px solid var(--mv-line);padding-top:7px}
+.mv-sd-section:first-of-type{border-top:0;padding-top:0}
+.mv-sd-title{font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;color:var(--mv-dim)}
+.mv-sd-row{display:flex;align-items:baseline;gap:8px;font-size:11.5px}
+.mv-sd-row span{color:var(--mv-dim);flex:none}
+.mv-sd-row b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mv-sd-layer{display:flex;flex-direction:column;gap:2px;font-size:11.5px;padding:4px 0}
+.mv-sd-layer b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mv-sd-layer span{color:var(--mv-dim);font-size:10.5px;font-variant-numeric:tabular-nums}
+.mv-sd-empty{font-size:11px;color:var(--mv-dim)}
+.mv-sd-warn{font-size:10.5px;line-height:1.45;color:#f0b84b;margin:0}
+.mv-select header{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--mv-dim);font-size:10.5px;letter-spacing:.04em;text-transform:uppercase}
+.mv-select h3{margin:0;font-size:15px;font-weight:600;line-height:1.4;color:var(--mv-text);overflow-wrap:anywhere}
+.mv-select p{margin:0}
+.mv-select .layer{font-size:11px;color:var(--mv-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mv-select .facts{display:flex;flex-direction:column;gap:4px;border-top:.5px solid var(--mv-line);border-bottom:.5px solid var(--mv-line);padding:7px 0}
+.mv-select .fact{display:flex;align-items:baseline;gap:6px;font-size:11.5px}
+.mv-select .fact .key{color:var(--mv-dim);flex:none}
+.mv-select .fact b{font-weight:600;font-variant-numeric:tabular-nums}
+.mv-select .fact em{flex:1;min-width:0;text-align:right;font-style:normal;font-size:10.5px;color:var(--mv-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mv-select .fact .mv-sel-conf{margin-left:auto;flex:none;font-size:9.5px;line-height:1;padding:2px 5px;border-radius:5px;border:1px solid color-mix(in srgb,currentColor 45%,transparent);background:color-mix(in srgb,currentColor 12%,transparent);white-space:nowrap}
+.mv-select .props{display:flex;flex-direction:column;gap:3px;border-bottom:.5px solid var(--mv-line);padding:6px 0;min-height:0}
+.mv-select .props-title{font-size:10px;letter-spacing:.04em;text-transform:uppercase;color:var(--mv-dim)}
+.mv-select .prop{display:flex;align-items:baseline;gap:8px;font-size:11px;min-width:0}
+.mv-select .prop span{flex:none;max-width:42%;color:var(--mv-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mv-select .prop b{flex:1;min-width:0;text-align:right;font-weight:600;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mv-sel-conf.high{color:#4ade80}
+.mv-sel-conf.medium{color:#f0b84b}
+.mv-sel-conf.low{color:#ff8b8b}
+.mv-select .sampling{font-size:10px;color:var(--mv-dim);line-height:1.45}
+.mv-select .footnote{margin:0;font-size:9.5px;line-height:1.45;color:color-mix(in srgb,var(--mv-dim) 78%,transparent)}
+.mv-select .actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+.mv-select .actions .mv-cta{flex:1;padding:6px 8px;font-size:11.5px;white-space:nowrap}
+.mv-select .actions .mv-cta:disabled{opacity:.5;cursor:default}
+.mv-select-loading{flex-direction:row;align-items:center;gap:9px;font-size:11.5px;color:var(--mv-dim)}
+.mv-select-loading .mv-spinner{width:14px;height:14px;border-width:2px}
+.mv-select-error{font-size:11.5px;line-height:1.5;color:color-mix(in srgb,#ff8b8b 78%,var(--mv-text));border-left:2px solid #ff8b8b;padding-left:8px}
+.mv-sel-hint{position:absolute;left:0;right:0;margin:0 auto;width:max-content;top:62px;z-index:11;padding:6px 12px;border-radius:999px;font-size:11px;color:var(--mv-dim);pointer-events:none;white-space:nowrap;max-width:calc(100% - 24px);overflow:hidden;text-overflow:ellipsis}
+.mv-tour{position:absolute;left:0;right:0;margin:0 auto;bottom:18px;z-index:12;width:min(560px,calc(100% - 20px));border-radius:12px;padding:9px 12px 10px;display:flex;flex-direction:column;gap:6px;animation:mv-fade .2s cubic-bezier(.16,1,.3,1)}
+.mv-tour-head{display:flex;align-items:center;gap:8px}
+.mv-tour-head b{font-size:11px;font-weight:600;letter-spacing:.03em;color:var(--mv-dim);text-transform:uppercase}
+.mv-tour-progress{margin-left:auto;font-size:10.5px;color:var(--mv-dim);font-variant-numeric:tabular-nums}
+.mv-tour-caption{margin:0;font-size:13px;line-height:1.5;color:var(--mv-text)}
+.mv-tour-actions{display:flex;align-items:center;gap:6px}
+.mv-tour-actions .mv-cta{flex:1;padding:6px 10px;font-size:11.5px}
+.mv-tour-hint{margin:0;font-size:10px;color:var(--mv-dim)}
+@keyframes mv-fade{from{opacity:0}to{opacity:1}}
+.mv-group-actions{display:flex;gap:6px;flex:none}
+.mv-bookmark{display:flex;flex-direction:column;gap:0}
+.mv-caption{background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:6px;padding:4px 7px;font:inherit;font-size:11px;margin:0 8px 4px;outline:none;min-width:0}
+.mv-caption:focus{border-color:var(--mv-accent)}
+.mv-caption::placeholder{color:color-mix(in srgb,var(--mv-dim) 70%,transparent)}
+.mv-tool-group{display:block;padding:8px 0 4px;border-top:.5px solid var(--mv-line);min-width:0}
+.mv-tool-group:first-child{border-top:0;padding-top:4px}
+.mv-tool-group>.mv-group-title{display:block;margin:0 0 5px;font-size:11px;line-height:1.4;color:var(--mv-dim);font-weight:600}
+.mv-tool-group-body{display:flex;flex-direction:column;gap:5px;min-width:0}
+.mv-tool-group-body>.mv-none,.mv-tool-group-body .mv-selection>.mv-none{margin:0;padding:1px 0 1px 8px;border-left:2px solid color-mix(in srgb,var(--mv-accent) 28%,var(--mv-line));font-size:11px;line-height:1.5;overflow-wrap:break-word}
+.mv-tool-group-body>.mv-tool-grid{margin:3px 0 6px}
+.mv-tool-group-body .mv-cta,.mv-selection-actions .mv-cta{box-sizing:border-box;min-height:0;font-size:11px;line-height:1.4}
+.mv-tools .mv-cta{border:.5px solid var(--mv-line);border-radius:8px;box-shadow:none;word-break:normal}
+.mv-tools .mv-cta[aria-pressed="true"]{border-color:var(--mv-accent);background:color-mix(in srgb,var(--mv-accent) 13%,var(--mv-glass));color:var(--mv-text);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--mv-accent) 22%,transparent)}
+.mv-tool-group-body>.mv-cta{width:100%;white-space:normal;text-wrap:pretty;padding:5px 8px}
+.mv-tool-group-body .mv-selection{margin:0;gap:5px;min-width:0}
+.mv-selection-modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+.mv-selection-modes .mv-cta{width:100%;padding:6px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mv-tools .mv-group-actions{display:flex;gap:6px}
+.mv-tools .mv-sun{margin:0}
+.mv-bookmark-name{appearance:none;background:transparent;border:0;color:inherit;font:inherit;text-align:left;cursor:pointer;padding:4px 0}
+.mv-root :is(button,input,select,textarea):focus-visible{outline:2px solid var(--mv-accent);outline-offset:2px}
+.mv-data-panel{display:flex;flex-direction:column;min-height:0;overflow:auto;overscroll-behavior:contain}
+.mv-select>*{flex-shrink:0}
+.mv-select .layer,.mv-select .prop,.mv-select .fact{font-size:12px}
+.mv-select .sampling,.mv-select .footnote,.mv-select .props-title,.mv-select .fact em{font-size:11px;line-height:1.5;color:var(--mv-dim)}
+.mv-select .fact .mv-sel-conf{font-size:11px;line-height:1.2}
+.mv-root .mv-sel-conf.high{color:light-dark(#167344,#76e0a4)}
+.mv-root .mv-sel-conf.medium{color:light-dark(#8a5208,#f0be65)}
+.mv-root .mv-sel-conf.low{color:light-dark(#b52b35,#ffadb4)}
+${VECTOR_CSS}
+${VISION_CSS}
+${SELECTION_QUESTION_CSS}
+@container (max-width:480px){
+  .mv-root.mv-docked .mv-right{left:12px;right:12px;width:auto;max-height:calc(100% - 132px)}
+  .mv-root.mv-docked .mv-shader{box-sizing:border-box;left:12px;right:12px;width:auto;max-height:calc(100% - 132px)}
+  .mv-root.mv-docked .mv-tools{max-height:none}
+  .mv-root .mv-select,.mv-root .mv-vector-card{left:12px;right:12px;width:auto;margin:0;bottom:16px;max-height:calc(100% - 132px)}
+  .mv-root:has(.mv-shader) .mv-right,.mv-root:has(.mv-select) .mv-right,.mv-root:has(.mv-select) .mv-shader{visibility:hidden;pointer-events:none}
+  .mv-root:has(.mv-vector-card) :is(.mv-right,.mv-shader,.mv-select),.mv-root:has(.mv-scene-details) :is(.mv-right,.mv-shader,.mv-select,.mv-vector-card){visibility:hidden;pointer-events:none}
+  .mv-root .mv-select .actions .mv-cta{flex:1 1 100px;min-height:36px}
+}
+@media(pointer:coarse){
+  .mv-root .mv-icon-btn{width:44px;height:44px}
+  .mv-root .mv-layer{flex-wrap:wrap}
+  .mv-root .mv-cta,.mv-root .mv-layer-tab{min-height:44px}
+}
+@media(prefers-reduced-motion:reduce){.mv-root *,.mv-root *::before,.mv-root *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+.mv-ext-overlay{position:absolute;inset:0;z-index:8;pointer-events:none}
+.mv-ext-overlay>*{pointer-events:auto}
+`;
+var TOOL_CSS = `
+.mv-toolrow{display:flex;align-items:center;min-width:0;height:calc(24px + var(--dsh-content-font-delta,0px));color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(24px + var(--dsh-content-font-delta,0px))}
+.mv-toolrow .glyph{display:inline-flex;flex:none;align-items:center;justify-content:center;width:calc(16px + var(--dsh-content-font-delta,0px));height:calc(16px + var(--dsh-content-font-delta,0px));margin-right:6px;color:inherit}
+.mv-toolrow .glyph svg{width:calc(14px + var(--dsh-content-font-delta,0px));height:calc(14px + var(--dsh-content-font-delta,0px))}
+.mv-toolrow .title{flex:none;color:inherit}
+.mv-toolrow .sep{flex:none;width:2px;height:2px;margin:0 8px;border-radius:1px;background:var(--dsw-alias-label-caption,#a8adb5)}
+.mv-toolrow .summary{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mv-toolrow[data-state="error"] .summary{color:var(--dsw-alias-state-error-primary,#e5484d)}
+.mv-toolrow .open{appearance:none;flex:none;margin-left:8px;border:.5px solid var(--dsw-alias-border-l1,#d0d4da);border-radius:999px;background:var(--dsw-alias-bg-base,transparent);color:var(--dsw-alias-label-secondary,#5b6068);font:inherit;font-size:11px;line-height:16px;padding:2px 9px;cursor:pointer;opacity:.72;transition:opacity .1s,background .1s}
+.mv-toolrow .open:hover,.mv-toolrow .open:focus-visible{opacity:1;background:var(--dsw-alias-interactive-bg-hover-solid,rgba(127,127,127,.16));color:var(--dsw-alias-label-primary,#0f1115)}
+.mv-toolrow .open:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:1px}
+.mv-toolrow .thumb{flex:none;display:inline-flex;margin-left:8px;width:40px;height:24px;overflow:hidden;border-radius:4px;border:.5px solid var(--dsw-alias-border-l1,#d0d4da);background:var(--dsw-alias-bg-base,transparent)}
+.mv-toolrow .thumb img{display:block;width:100%;height:100%;object-fit:cover}
+`;
+
+// src/client/ui/icons.js
+var import_react3 = __toESM(require("react"), 1);
+var h = import_react3.default.createElement;
 function ViewerIcon({ size = 18 }) {
   return h(
     "svg",
@@ -1617,11 +2605,646 @@ var EyeIcon = ({ size = 15, off = false }) => h(
   off ? h("path", { d: "M4 20 20 4", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round" }) : null
 );
 
+// src/client/ui/tool-row.js
+var h2 = import_react4.default.createElement;
+function HeaderButton(props) {
+  const fallbackT = useTranslation();
+  const t2 = typeof props.t === "function" ? props.t : fallbackT;
+  const [hover, setHover] = import_react4.default.useState(false);
+  return h2(
+    "button",
+    {
+      type: "button",
+      title: t2("header.open"),
+      "aria-label": t2("header.open"),
+      style: {
+        appearance: "none",
+        border: 0,
+        padding: 0,
+        margin: 0,
+        flex: "none",
+        width: 26,
+        height: 26,
+        borderRadius: 7,
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        cursor: "pointer",
+        color: "inherit",
+        background: hover ? "rgba(127,127,127,.16)" : "transparent",
+        opacity: hover ? 1 : 0.82
+      },
+      onClick: () => props.onOpen?.(props.sessionId),
+      onMouseEnter: () => setHover(true),
+      onMouseLeave: () => setHover(false)
+    },
+    h2(ViewerIcon, { size: 16 })
+  );
+}
+var ensureToolCss = () => {
+  if (typeof document === "undefined") return;
+  const id = "@cveo/dsh-digital-earth/tool-row.css";
+  if (document.querySelector(`style[data-plugin-css="${id}"]`)) return;
+  const tag = document.createElement("style");
+  tag.dataset.plugin = "@cveo/dsh-digital-earth";
+  tag.dataset.pluginCss = id;
+  tag.textContent = TOOL_CSS;
+  document.head.appendChild(tag);
+};
+var openEarthPanel = () => {
+  try {
+    const rightbar = service("sidebarRight");
+    if (rightbar && typeof rightbar.openTab === "function") {
+      rightbar.openTab("digital-earth");
+      return;
+    }
+  } catch {
+  }
+  service("layout")?.selectPanel?.("digital-earth");
+};
+var resultFirstLine = (block) => {
+  const content = Array.isArray(block?.content) ? block.content : [];
+  for (const part2 of content) {
+    if (part2?.type !== "text" || typeof part2.text !== "string") continue;
+    const line = part2.text.split("\n").find((item) => item.trim() !== "");
+    if (line !== void 0) return line.trim();
+  }
+  return "";
+};
+var SCENE_ACTION_KEYS = {
+  status: "tool.action.status",
+  list: "tool.action.list",
+  load: "tool.action.load",
+  remove: "tool.action.remove",
+  visible: "tool.action.visible",
+  basemap: "tool.action.basemap",
+  terrain: "tool.action.terrain",
+  fly: "tool.action.fly",
+  reset: "tool.action.reset",
+  pick: "tool.action.pick",
+  inspect: "tool.action.inspect",
+  report: "tool.action.report"
+};
+var TOOL_SUMMARY_KEYS = {
+  earth_capture: "tool.action.capture",
+  earth_draw: "tool.action.draw",
+  earth_measure: "tool.action.measure",
+  earth_analyze: "tool.action.analyze",
+  earth_shader: "tool.action.shader"
+};
+var AUTO_OPENED_CALLS = /* @__PURE__ */ new Set();
+function EarthToolRow({ toolName, phase, block, callId }) {
+  const t2 = useTranslation();
+  const openedRef = import_react4.default.useRef(false);
+  import_react4.default.useEffect(() => {
+    if (phase === "result" || openedRef.current) return;
+    if (typeof callId === "string" && AUTO_OPENED_CALLS.has(callId)) return;
+    if (!readAutoOpen()) return;
+    const rightbar = service("sidebarRight");
+    if (!rightbar || typeof rightbar.openTab !== "function") return;
+    openedRef.current = true;
+    try {
+      const alreadyOpen = rightbar.isExpanded?.() === true && rightbar.active?.()?.kind === "digital-earth";
+      if (!alreadyOpen) rightbar.openTab("digital-earth");
+      if (typeof callId === "string") AUTO_OPENED_CALLS.add(callId);
+    } catch {
+    }
+  }, [phase, callId]);
+  const [thumbUrl, setThumbUrl] = import_react4.default.useState("");
+  import_react4.default.useEffect(() => {
+    if (toolName !== "earth_capture" || phase !== "result" || block?.isError === true) return void 0;
+    const content = Array.isArray(block?.content) ? block.content : [];
+    const text = content.filter((part2) => part2?.type === "text" && typeof part2.text === "string").map((part2) => part2.text).join("\n");
+    const match = /Captured image:\s*(.+)/.exec(text);
+    const file = match === null ? "" : String(match[1]).trim().split(/[\\/]/).pop();
+    if (file === "") return void 0;
+    let cancelled = false;
+    loadMeta().then((meta) => {
+      if (cancelled) return;
+      if (typeof meta?.filesUrl !== "string" || meta.filesUrl === "") return;
+      setThumbUrl(`${meta.filesUrl}${encodeURIComponent(file)}`);
+    }).catch(() => {
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [toolName, phase, block]);
+  const action = toolName === "earth_scene" ? toolArg(block, "action") : "";
+  const state = phase === "result" ? block?.isError === true ? "error" : "ok" : "live";
+  const failure = state === "error" ? resultFirstLine(block) : "";
+  const summaryKey = toolName === "earth_scene" ? SCENE_ACTION_KEYS[action] ?? "tool.action.generic" : TOOL_SUMMARY_KEYS[toolName] ?? "tool.action.generic";
+  const summary = failure !== "" ? failure : t2(summaryKey);
+  return h2(
+    "div",
+    { className: "mv-toolrow", "data-state": state, "data-tool": toolName },
+    h2("span", { className: "glyph", "aria-hidden": true }, h2(ViewerIcon, { size: 14 })),
+    h2("span", { className: "title" }, t2("panel.title")),
+    h2("span", { className: "sep", "aria-hidden": true }),
+    h2("span", { className: "summary", title: failure !== "" ? failure : void 0 }, summary),
+    thumbUrl === "" ? null : h2(
+      "a",
+      {
+        className: "thumb",
+        href: thumbUrl,
+        target: "_blank",
+        rel: "noopener noreferrer",
+        title: t2("tool.thumbOpen")
+      },
+      h2("img", { src: thumbUrl, alt: "", loading: "lazy" })
+    ),
+    h2(
+      "button",
+      { type: "button", className: "open", title: t2("tool.openTip"), onClick: openEarthPanel },
+      t2("tool.open")
+    )
+  );
+}
+
+// src/client/scene/extension-bridge.js
+var noop = () => {
+};
+var defaultRaf = (callback) => typeof requestAnimationFrame === "function" ? requestAnimationFrame(callback) : setTimeout(callback, 16);
+var defaultCaf = (handle) => typeof cancelAnimationFrame === "function" ? cancelAnimationFrame(handle) : clearTimeout(handle);
+var part = (value) => value === null || value === void 0 ? "null" : String(value);
+var selectionKey = (selection) => selection === null || selection === void 0 ? "null" : [part(selection.kind), part(selection.created_at), part(selection.ring?.length), part(selection.ring?.[0]?.[0]), part(selection.ring?.[0]?.[1])].join("|");
+var layersKey = (layers) => (Array.isArray(layers) ? layers : []).map((layer) => `${part(layer?.id)}:${part(layer?.visible)}`).join("|");
+var layerViews = (layers) => (Array.isArray(layers) ? layers : []).map((layer) => ({ id: layer?.id, name: layer?.name, visible: layer?.visible }));
+var makePollState = () => ({ listeners: /* @__PURE__ */ new Set(), timer: null, lastKey: void 0 });
+var POLL_KINDS = Object.freeze(["selection", "layers"]);
+var makePollBucket = () => ({ selection: /* @__PURE__ */ new Set(), layers: /* @__PURE__ */ new Set() });
+var ECHO_MAX_DROPS = 2;
+var ECHO_TTL_MS = 1500;
+var ECHO_TOLERANCE = Object.freeze({
+  headingDeg: 1e-3,
+  pitchDeg: 1e-3,
+  rangeRelative: 1e-6,
+  rangeMinM: 1e-3,
+  offsetM: 1e-3
+});
+var isFiniteNumber = (value) => typeof value === "number" && Number.isFinite(value);
+var isTriple = (value) => value !== null && value !== void 0 && value.length === 3 && isFiniteNumber(value[0]) && isFiniteNumber(value[1]) && isFiniteNumber(value[2]);
+var headingDeltaDeg = (a, b) => {
+  const delta = Math.abs(a - b) % 360;
+  return Math.min(delta, 360 - delta);
+};
+var posesEqual = (current, applied) => {
+  if (current === null || current === void 0 || applied === null || applied === void 0) return false;
+  if (!isFiniteNumber(current.headingDeg) || !isFiniteNumber(applied.headingDeg)) return false;
+  if (headingDeltaDeg(current.headingDeg, applied.headingDeg) > ECHO_TOLERANCE.headingDeg) return false;
+  if (!isFiniteNumber(current.pitchDeg) || !isFiniteNumber(applied.pitchDeg)) return false;
+  if (Math.abs(current.pitchDeg - applied.pitchDeg) > ECHO_TOLERANCE.pitchDeg) return false;
+  if (!isFiniteNumber(current.rangeM) || !isFiniteNumber(applied.rangeM)) return false;
+  const rangeTolerance = Math.max(ECHO_TOLERANCE.rangeMinM, Math.abs(applied.rangeM) * ECHO_TOLERANCE.rangeRelative);
+  if (Math.abs(current.rangeM - applied.rangeM) > rangeTolerance) return false;
+  const currentOffset = current.targetOffsetEnu;
+  const appliedOffset = applied.targetOffsetEnu;
+  if (isTriple(currentOffset) && isTriple(appliedOffset)) {
+    for (let i = 0; i < 3; i += 1) {
+      if (Math.abs(currentOffset[i] - appliedOffset[i]) > ECHO_TOLERANCE.offsetM) return false;
+    }
+  }
+  return true;
+};
+function createExtensionBridge(options = {}) {
+  const registry = options.registry ?? defaultExtensionRegistry;
+  const raf = options.raf ?? defaultRaf;
+  const caf = options.caf ?? defaultCaf;
+  const setIntervalFn = options.setIntervalFn ?? ((callback, ms) => setInterval(callback, ms));
+  const clearIntervalFn = options.clearIntervalFn ?? ((handle) => clearInterval(handle));
+  const pollMs = Number.isFinite(options.pollMs) ? options.pollMs : 500;
+  const now = options.now ?? (() => Date.now());
+  const surfaces = /* @__PURE__ */ new Map();
+  const pendingCameraSubs = /* @__PURE__ */ new Map();
+  const pendingPollSubs = /* @__PURE__ */ new Map();
+  const pendingOccluded = /* @__PURE__ */ new Map();
+  let seq = 0;
+  const resolveSurface = (token) => {
+    if (typeof token !== "string" || token === "") return null;
+    const exact = surfaces.get(token);
+    if (exact !== void 0) return exact;
+    let latest = null;
+    for (const record of surfaces.values()) {
+      if (record.sessionId === token && (latest === null || record.seq > latest.seq)) latest = record;
+    }
+    return latest;
+  };
+  const callSurface = (token, method, args) => {
+    const record = resolveSurface(token);
+    if (record === null) return Promise.resolve(null);
+    try {
+      return Promise.resolve(record[method](...args));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  };
+  const flushCameraFrame = (record) => {
+    record.frameScheduled = false;
+    record.frameHandle = null;
+    if (record.disposed) return;
+    for (const { anchorWgs84, listener, cancelled } of [...record.cameraSubs]) {
+      if (cancelled) continue;
+      let pose = null;
+      try {
+        pose = record.readPose(anchorWgs84);
+      } catch {
+      }
+      try {
+        listener(pose);
+      } catch {
+      }
+    }
+  };
+  const clearEcho = (record) => {
+    record.lastAppliedPose = null;
+    record.lastAppliedAnchor = null;
+    record.echoDrops = 0;
+    record.echoAppliedAt = 0;
+  };
+  const markAppliedPose = (record, anchorWgs84, appliedPose) => {
+    const usable = appliedPose !== null && typeof appliedPose === "object";
+    record.lastAppliedPose = usable ? appliedPose : null;
+    record.lastAppliedAnchor = usable ? anchorWgs84 : null;
+    record.echoDrops = 0;
+    record.echoAppliedAt = usable ? now() : 0;
+  };
+  const consumeEcho = (record) => {
+    const applied = record.lastAppliedPose;
+    if (applied === null) return false;
+    if (record.echoDrops >= ECHO_MAX_DROPS || now() - record.echoAppliedAt > ECHO_TTL_MS) {
+      clearEcho(record);
+      return false;
+    }
+    let current = null;
+    try {
+      current = record.readPose(record.lastAppliedAnchor);
+    } catch {
+    }
+    if (!posesEqual(current, applied)) {
+      clearEcho(record);
+      return false;
+    }
+    record.echoDrops += 1;
+    return true;
+  };
+  const handleCameraMove = (record) => {
+    if (record.disposed) return;
+    if (consumeEcho(record)) return;
+    if (record.frameScheduled) return;
+    record.frameScheduled = true;
+    record.frameHandle = raf(() => flushCameraFrame(record));
+  };
+  const releaseCamera = (record) => {
+    record.unsubscribeCamera?.();
+    record.unsubscribeCamera = null;
+    record.cameraSubs.clear();
+    if (record.frameScheduled) caf(record.frameHandle);
+    record.frameScheduled = false;
+    record.frameHandle = null;
+  };
+  const parkCameraSubs = (record) => {
+    const tokens = [];
+    for (const subscription of [...record.cameraSubs]) {
+      if (subscription.cancelled) continue;
+      subscription.record = null;
+      const bucket = pendingCameraSubs.get(subscription.token) ?? /* @__PURE__ */ new Set();
+      pendingCameraSubs.set(subscription.token, bucket);
+      bucket.add(subscription);
+      tokens.push(subscription.token);
+    }
+    releaseCamera(record);
+    return tokens;
+  };
+  const syncCamera = (record) => {
+    if (record.disposed || record.unsubscribeCamera !== null || record.cameraSubs.size === 0) return;
+    record.unsubscribeCamera = record.onCameraMove(() => handleCameraMove(record)) ?? null;
+  };
+  const adoptPendingCamera = (record) => {
+    for (const [token, bucket] of [...pendingCameraSubs]) {
+      if (resolveSurface(token) !== record) continue;
+      pendingCameraSubs.delete(token);
+      for (const subscription of bucket) {
+        if (subscription.cancelled) continue;
+        subscription.record = record;
+        record.cameraSubs.add(subscription);
+      }
+    }
+    syncCamera(record);
+  };
+  const dropPendingCamera = (record) => {
+    for (const [token, bucket] of [...pendingCameraSubs]) {
+      if (resolveSurface(token) !== record) continue;
+      for (const subscription of bucket) subscription.cancelled = true;
+      pendingCameraSubs.delete(token);
+    }
+  };
+  const onCameraChange = (token, anchorWgs84, listener) => {
+    if (typeof token !== "string" || token === "" || typeof listener !== "function") return noop;
+    const record = resolveSurface(token);
+    const subscription = { token, anchorWgs84, listener, record, cancelled: false };
+    if (record !== null) {
+      record.cameraSubs.add(subscription);
+      syncCamera(record);
+    } else {
+      const bucket = pendingCameraSubs.get(token) ?? /* @__PURE__ */ new Set();
+      pendingCameraSubs.set(token, bucket);
+      bucket.add(subscription);
+    }
+    return () => {
+      if (subscription.cancelled) return;
+      subscription.cancelled = true;
+      const owner = subscription.record;
+      if (owner !== null) {
+        if (owner.cameraSubs.delete(subscription) && owner.cameraSubs.size === 0) releaseCamera(owner);
+        return;
+      }
+      const bucket = pendingCameraSubs.get(token);
+      if (bucket === void 0) return;
+      bucket.delete(subscription);
+      if (bucket.size === 0) pendingCameraSubs.delete(token);
+    };
+  };
+  const getCameraPose = (token, anchorWgs84) => {
+    const record = resolveSurface(token);
+    if (record === null) return null;
+    try {
+      return record.readPose(anchorWgs84);
+    } catch {
+      return null;
+    }
+  };
+  const setCameraPose = (token, anchorWgs84, pose) => {
+    const record = resolveSurface(token);
+    if (record === null) return null;
+    if (record.occluded) {
+      record.pendingPose = { anchorWgs84, pose };
+      return record.lastPose ?? null;
+    }
+    record.lastPose = record.applyPose(anchorWgs84, pose);
+    markAppliedPose(record, anchorWgs84, record.lastPose);
+    return record.lastPose;
+  };
+  const setOverlayOccluded = (token, occluded) => {
+    const record = resolveSurface(token);
+    if (record === null) {
+      if (typeof token === "string" && token !== "") pendingOccluded.set(token, Boolean(occluded));
+      return false;
+    }
+    record.occluded = Boolean(occluded);
+    if (record.occluded || record.pendingPose === null) return true;
+    const { anchorWgs84, pose } = record.pendingPose;
+    record.pendingPose = null;
+    try {
+      record.lastPose = record.applyPose(anchorWgs84, pose);
+      markAppliedPose(record, anchorWgs84, record.lastPose);
+    } catch {
+    }
+    return true;
+  };
+  const runPoll = (record, kind) => {
+    const state = record.polls[kind];
+    if (state.listeners.size === 0) return;
+    let value = null;
+    try {
+      value = kind === "selection" ? record.getSelection() : record.getLayers();
+    } catch {
+      return;
+    }
+    const key = kind === "selection" ? selectionKey(value) : layersKey(value);
+    if (key === state.lastKey) return;
+    state.lastKey = key;
+    const payload = kind === "selection" ? value ?? null : layerViews(value);
+    for (const subscription of [...state.listeners]) {
+      if (subscription.cancelled) continue;
+      try {
+        subscription.listener(payload);
+      } catch {
+      }
+    }
+  };
+  const stopPoll = (record, kind) => {
+    const state = record.polls[kind];
+    if (state.timer === null) return;
+    clearIntervalFn(state.timer);
+    state.timer = null;
+    state.lastKey = void 0;
+  };
+  const startPoll = (record, kind) => {
+    const state = record.polls[kind];
+    if (state.timer !== null) return;
+    state.lastKey = void 0;
+    state.timer = setIntervalFn(() => runPoll(record, kind), pollMs);
+  };
+  const parkPoll = (token, kind, subscription) => {
+    const bucket = pendingPollSubs.get(token) ?? makePollBucket();
+    pendingPollSubs.set(token, bucket);
+    bucket[kind].add(subscription);
+  };
+  const unparkPoll = (subscription) => {
+    const bucket = pendingPollSubs.get(subscription.token);
+    if (bucket === void 0) return;
+    bucket[subscription.kind].delete(subscription);
+    if (bucket.selection.size === 0 && bucket.layers.size === 0) pendingPollSubs.delete(subscription.token);
+  };
+  const adoptPendingPolls = (record) => {
+    for (const [token, bucket] of [...pendingPollSubs]) {
+      if (resolveSurface(token) !== record) continue;
+      pendingPollSubs.delete(token);
+      for (const kind of POLL_KINDS) {
+        if (bucket[kind].size === 0) continue;
+        const state = record.polls[kind];
+        for (const subscription of bucket[kind]) {
+          if (subscription.cancelled) continue;
+          subscription.record = record;
+          state.listeners.add(subscription);
+        }
+        if (state.listeners.size === 0) continue;
+        startPoll(record, kind);
+        runPoll(record, kind);
+      }
+    }
+  };
+  const parkPollSubs = (record) => {
+    const tokens = [];
+    for (const kind of POLL_KINDS) {
+      const state = record.polls[kind];
+      for (const subscription of [...state.listeners]) {
+        if (subscription.cancelled) continue;
+        subscription.record = null;
+        parkPoll(subscription.token, kind, subscription);
+        tokens.push(subscription.token);
+      }
+      stopPoll(record, kind);
+      state.listeners.clear();
+    }
+    return tokens;
+  };
+  const rehomeParked = (tokens) => {
+    for (const token of new Set(tokens)) {
+      const target = resolveSurface(token);
+      if (target === null) continue;
+      adoptPendingCamera(target);
+      adoptPendingPolls(target);
+    }
+  };
+  const dropPendingPolls = (record) => {
+    for (const [token, bucket] of [...pendingPollSubs]) {
+      if (resolveSurface(token) !== record) continue;
+      for (const kind of POLL_KINDS) {
+        for (const subscription of bucket[kind]) subscription.cancelled = true;
+      }
+      pendingPollSubs.delete(token);
+    }
+  };
+  const adoptPendingOccluded = (record) => {
+    for (const [token, occluded] of [...pendingOccluded]) {
+      if (resolveSurface(token) !== record) continue;
+      pendingOccluded.delete(token);
+      record.occluded = occluded;
+    }
+  };
+  const dropPendingOccluded = (record) => {
+    for (const token of [...pendingOccluded.keys()]) {
+      if (resolveSurface(token) === record) pendingOccluded.delete(token);
+    }
+  };
+  const subscribePoll = (token, kind, listener) => {
+    if (typeof token !== "string" || token === "" || typeof listener !== "function") return noop;
+    const record = resolveSurface(token);
+    const subscription = { token, kind, listener, record, cancelled: false };
+    if (record !== null) {
+      record.polls[kind].listeners.add(subscription);
+      startPoll(record, kind);
+    } else {
+      parkPoll(token, kind, subscription);
+    }
+    return () => {
+      if (subscription.cancelled) return;
+      subscription.cancelled = true;
+      const owner = subscription.record;
+      if (owner !== null) {
+        const state = owner.polls[kind];
+        if (state.listeners.delete(subscription) && state.listeners.size === 0) stopPoll(owner, kind);
+        return;
+      }
+      unparkPoll(subscription);
+    };
+  };
+  const registerSurface = (input = {}) => {
+    const record = input ?? {};
+    const surfaceId = record.surfaceId;
+    if (typeof surfaceId !== "string" || surfaceId === "") {
+      throw new Error("[invalid_surface] surfaceId must be a non-empty string");
+    }
+    if (surfaces.has(surfaceId)) throw new Error(`[duplicate_surface] ${surfaceId}`);
+    Object.assign(record, {
+      seq: ++seq,
+      sessionId: typeof record.sessionId === "string" ? record.sessionId : null,
+      docked: record.docked === true,
+      cameraSubs: /* @__PURE__ */ new Set(),
+      unsubscribeCamera: null,
+      pendingPose: null,
+      lastPose: null,
+      occluded: false,
+      lastAppliedPose: null,
+      lastAppliedAnchor: null,
+      echoDrops: 0,
+      echoAppliedAt: 0,
+      frameScheduled: false,
+      frameHandle: null,
+      disposed: false,
+      polls: { selection: makePollState(), layers: makePollState() }
+    });
+    surfaces.set(surfaceId, record);
+    adoptPendingCamera(record);
+    adoptPendingPolls(record);
+    adoptPendingOccluded(record);
+    let disposed = false;
+    return () => {
+      if (disposed) return;
+      disposed = true;
+      record.disposed = true;
+      if (surfaces.get(surfaceId) === record) surfaces.delete(surfaceId);
+      const cameraTokens = parkCameraSubs(record);
+      const pollTokens = parkPollSubs(record);
+      dropPendingCamera(record);
+      dropPendingPolls(record);
+      dropPendingOccluded(record);
+      record.pendingPose = null;
+      clearEcho(record);
+      rehomeParked([...cameraTokens, ...pollTokens]);
+    };
+  };
+  const openPanel = () => {
+    try {
+      openEarthPanel();
+    } catch {
+    }
+  };
+  return {
+    version: "1.0",
+    registerOverlay: (entry) => registry.registerOverlay(entry),
+    registerToolsSection: (entry) => registry.registerToolsSection(entry),
+    registerSurface,
+    resolveSurface,
+    getCameraPose,
+    setCameraPose,
+    onCameraChange,
+    onSelectionChange: (token, listener) => subscribePoll(token, "selection", listener),
+    onLayersChange: (token, listener) => subscribePoll(token, "layers", listener),
+    flyTo: (token, args) => callSurface(token, "flyTo", [args]),
+    setLayerVisible: (token, layer, visible) => callSurface(token, "setLayerVisible", [layer, visible]),
+    loadLayer: (token, args) => callSurface(token, "loadLayer", [args]),
+    openPanel,
+    setOverlayOccluded
+  };
+}
+var defaultExtensionBridge = createExtensionBridge();
+var digitalEarthClientApi = Object.freeze({
+  version: "1.0",
+  registerOverlay: defaultExtensionBridge.registerOverlay,
+  registerToolsSection: defaultExtensionBridge.registerToolsSection,
+  getCameraPose: defaultExtensionBridge.getCameraPose,
+  setCameraPose: defaultExtensionBridge.setCameraPose,
+  onCameraChange: defaultExtensionBridge.onCameraChange,
+  onSelectionChange: defaultExtensionBridge.onSelectionChange,
+  onLayersChange: defaultExtensionBridge.onLayersChange,
+  flyTo: defaultExtensionBridge.flyTo,
+  setLayerVisible: defaultExtensionBridge.setLayerVisible,
+  loadLayer: defaultExtensionBridge.loadLayer,
+  openPanel: defaultExtensionBridge.openPanel,
+  setOverlayOccluded: defaultExtensionBridge.setOverlayOccluded
+});
+var surfaceCounter = 0;
+function useSurfaceExtensionBinding(deps = {}) {
+  const surfaceIdRef = import_react5.default.useRef(null);
+  if (surfaceIdRef.current === null) surfaceIdRef.current = `mv-surface-${++surfaceCounter}`;
+  const depsRef = import_react5.default.useRef(deps);
+  depsRef.current = deps;
+  const sessionId = typeof deps.sessionId === "string" ? deps.sessionId : null;
+  import_react5.default.useEffect(() => {
+    const current = () => depsRef.current ?? {};
+    return defaultExtensionBridge.registerSurface({
+      surfaceId: surfaceIdRef.current,
+      sessionId,
+      docked: current().docked === true,
+      readPose: (anchorWgs84) => current().readPose?.(anchorWgs84) ?? null,
+      applyPose: (anchorWgs84, pose) => current().applyPose?.(anchorWgs84, pose),
+      getSelection: () => current().getSelection?.() ?? null,
+      getLayers: () => current().getLayers?.() ?? [],
+      flyTo: (args) => current().flyTo?.(args) ?? null,
+      setLayerVisible: (layer, visible) => current().setLayerVisible?.(layer, visible),
+      loadLayer: (args) => current().loadLayer?.(args),
+      onCameraMove: (callback) => current().onCameraMove?.(callback) ?? noop
+    });
+  }, [deps.sessionId]);
+  return surfaceIdRef.current;
+}
+
 // src/client/ui/layout.js
-var import_react32 = __toESM(require("react"), 1);
+var import_react37 = __toESM(require("react"), 1);
 
 // src/client/viewer/ViewerSurface.js
-var import_react31 = __toESM(require("react"), 1);
+var import_react36 = __toESM(require("react"), 1);
 
 // src/client/analysis/height-service.js
 var CACHE_DEGREES = 1e-7;
@@ -1921,107 +3544,6 @@ var analysisClipPlane = (Cesium, center, height, keep = "below") => {
     keep: keepBelow ? "below" : "above"
   };
 };
-
-// src/client/i18n.js
-var import_react2 = __toESM(require("react"), 1);
-var localeId = () => {
-  const active = service("locale")?.getSnapshot?.()?.active;
-  if (typeof active === "string" && active !== "") return active;
-  return typeof navigator !== "undefined" && navigator.language ? navigator.language : "en";
-};
-var isChinese = () => localeId().toLowerCase().startsWith("zh");
-var t = (key, params) => {
-  const table = isChinese() ? MESSAGES.zh : MESSAGES.en;
-  let text = table[key] ?? MESSAGES.en[key] ?? key;
-  if (params !== void 0) {
-    for (const [name, value] of Object.entries(params)) text = text.replaceAll(`{${name}}`, String(value));
-  }
-  return text;
-};
-function useTranslation() {
-  import_react2.default.useSyncExternalStore(
-    import_react2.default.useCallback((callback) => service("locale")?.subscribe?.(callback) ?? (() => {
-    }), []),
-    localeId
-  );
-  return t;
-}
-
-// src/client/format.js
-var message = (error) => error instanceof Error ? error.message : String(error);
-var redactUrl = (value) => typeof value === "string" ? value.replace(/\/api\/3dviewer\/(tiles|files)\/[^/]+\//g, "/api/3dviewer/$1/<token>/") : value;
-var b64url = (value) => {
-  const bytes = new TextEncoder().encode(value);
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-};
-var formatValue = (value) => {
-  const text = typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
-  return text.length > 200 ? `${text.slice(0, 200)}…` : text;
-};
-var formatBytes = (value) => {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return "–";
-  if (value >= 1 << 30) return `${(value / (1 << 30)).toFixed(2)} GB`;
-  if (value >= 1 << 20) return `${(value / (1 << 20)).toFixed(1)} MB`;
-  if (value >= 1 << 10) return `${(value / 1024).toFixed(0)} KB`;
-  return `${value} B`;
-};
-var formatCount = (value) => {
-  if (typeof value !== "number" || !Number.isFinite(value)) return "–";
-  if (value >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
-  if (value >= 1e3) return `${(value / 1e3).toFixed(1)}k`;
-  return String(value);
-};
-var formatDistance = (meters) => meters >= 1e3 ? `${(meters / 1e3).toFixed(3)} km` : `${meters.toFixed(2)} m`;
-var formatArea = (squareMeters) => squareMeters >= 1e6 ? `${(squareMeters / 1e6).toFixed(3)} km²` : squareMeters >= 1e4 ? `${(squareMeters / 1e4).toFixed(2)} ${t("unit.hectare")}` : `${squareMeters.toFixed(1)} m²`;
-var formatHeight = (meters) => Math.abs(meters) >= 1e3 ? `${(meters / 1e3).toFixed(2)} km` : `${meters.toFixed(1)} m`;
-var escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => {
-  switch (character) {
-    case "&":
-      return "&amp;";
-    case "<":
-      return "&lt;";
-    case ">":
-      return "&gt;";
-    case '"':
-      return "&quot;";
-    default:
-      return "&#39;";
-  }
-});
-var arrayBufferToBase64 = (buffer) => {
-  const bytes = new Uint8Array(buffer);
-  let binary = "";
-  const chunk = 32768;
-  for (let index = 0; index < bytes.length; index += chunk) {
-    binary += String.fromCharCode.apply(null, bytes.subarray(index, index + chunk));
-  }
-  return btoa(binary);
-};
-function geodesicLength(Cesium, points) {
-  let total = 0;
-  for (let index = 1; index < points.length; index += 1) {
-    const left = Cesium.Cartographic.fromCartesian(points[index - 1]);
-    const right = Cesium.Cartographic.fromCartesian(points[index]);
-    total += new Cesium.EllipsoidGeodesic(left, right).surfaceDistance;
-  }
-  return total;
-}
-function planarArea(Cesium, points) {
-  if (points.length < 3) return 0;
-  const enu = Cesium.Transforms.eastNorthUpToFixedFrame(points[0]);
-  const inverse = Cesium.Matrix4.inverseTransformation(enu, new Cesium.Matrix4());
-  const local = points.map((point) => Cesium.Matrix4.multiplyByPoint(inverse, point, new Cesium.Cartesian3()));
-  let sum = 0;
-  for (let index = 0; index < local.length; index += 1) {
-    const current = local[index];
-    const next = local[(index + 1) % local.length];
-    sum += current.x * next.y - next.x * current.y;
-  }
-  return Math.abs(sum) / 2;
-}
-var clone = (value) => JSON.parse(JSON.stringify(value));
 
 // src/client/scene/vector-style.js
 var VECTOR_COLORS = Object.freeze({
@@ -2856,129 +4378,6 @@ function removeAgentOverlay(state, viewer, kind, index) {
   return false;
 }
 
-// src/client/api.js
-var metaPromise = null;
-var cesiumPromise = null;
-var cesiumStylePromise = null;
-var saveChain = Promise.resolve();
-var loadMeta = (force = false) => {
-  if (force) metaPromise = null;
-  metaPromise ??= fetch("/api/3dviewer/meta", { credentials: "same-origin" }).then((response) => {
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return response.json();
-  }).catch((error) => {
-    metaPromise = null;
-    throw error;
-  });
-  return metaPromise;
-};
-var loadCesium = () => {
-  cesiumPromise ??= (async () => {
-    const meta = await loadMeta();
-    window.CESIUM_BASE_URL = meta.cesiumBase;
-    return import(meta.cesiumBase + "index.js");
-  })();
-  return cesiumPromise;
-};
-var loadCesiumStyle = () => {
-  cesiumStylePromise ??= (async () => {
-    if (document.getElementById("mv-cesium-style")) return;
-    const meta = await loadMeta();
-    await new Promise((resolve) => {
-      const link = document.createElement("link");
-      link.id = "mv-cesium-style";
-      link.rel = "stylesheet";
-      link.href = meta.cesiumBase + "Widgets/widgets.css";
-      link.onload = resolve;
-      link.onerror = resolve;
-      document.head.appendChild(link);
-    });
-  })();
-  return cesiumStylePromise;
-};
-var loadSources = async (meta) => {
-  try {
-    const response = await fetch(meta.sourcesUrl, { credentials: "same-origin" });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return await response.json();
-  } catch {
-    const config = {
-      imagery: [
-        {
-          id: "esri-world-imagery",
-          name: "Esri World Imagery",
-          type: "xyz",
-          url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-          maximumLevel: 19,
-          credit: "Esri, Maxar, Earthstar Geographics, and the GIS User Community"
-        }
-      ],
-      terrain: [
-        {
-          id: "arcgis-world-elevation",
-          name: "ArcGIS WorldElevation3D",
-          type: "arcgis",
-          url: "https://elevation3d.arcgis.com/arcgis/rest/services/WorldElevation3D/Terrain3D/ImageServer",
-          credit: "Esri, CGIAR, USGS"
-        }
-      ],
-      settings: { theme: "auto", imagery: "esri-world-imagery", terrain: null }
-    };
-    return { config, defaults: clone(config) };
-  }
-};
-var persistSources = (meta, config) => {
-  const run = saveChain.then(async () => {
-    const response = await fetch(meta.sourcesUrl, {
-      method: "PUT",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(config)
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return (await response.json()).config;
-  });
-  saveChain = run.catch(() => {
-  });
-  return run;
-};
-var scanLocalDirectory = async (meta, directory) => {
-  const response = await fetch(
-    `${meta.scanUrl}?token=${encodeURIComponent(meta.token)}&dir=${encodeURIComponent(directory)}`,
-    { credentials: "same-origin", headers: { "x-dsh-panel": "1" } }
-  );
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return response.json().catch(() => ({}));
-};
-var ACCESS_TIMEOUT_MS = 28e3;
-async function imageryProvider(Cesium, source) {
-  const options = {};
-  if (source.credit) options.credit = source.credit;
-  if (source.type === "arcgis") return Cesium.ArcGisMapServerImageryProvider.fromUrl(source.url, options);
-  if (source.type === "wms") {
-    return new Cesium.WebMapServiceImageryProvider({
-      url: source.url,
-      layers: source.layers ?? "",
-      parameters: { service: "WMS", version: "1.1.1", transparent: true, format: "image/png" },
-      ...options
-    });
-  }
-  if (source.maximumLevel !== void 0) options.maximumLevel = source.maximumLevel;
-  if (source.subdomains) options.subdomains = source.subdomains;
-  if (source.tilingScheme === "geographic") options.tilingScheme = new Cesium.GeographicTilingScheme();
-  if (source.tilingScheme === "web-mercator") options.tilingScheme = new Cesium.WebMercatorTilingScheme();
-  const template = source.reverseY ? source.url.replace(/\{y\}/g, "{reverseY}") : source.url;
-  return new Cesium.UrlTemplateImageryProvider({ url: template, ...options });
-}
-async function terrainProvider(Cesium, source) {
-  const options = {};
-  if (source.credit) options.credit = source.credit;
-  if (source.requestVertexNormals) options.requestVertexNormals = true;
-  if (source.requestWaterMask) options.requestWaterMask = true;
-  if (source.type === "cesium") return Cesium.CesiumTerrainProvider.fromUrl(source.url, options);
-  return Cesium.ArcGISTiledElevationTerrainProvider.fromUrl(source.url, options);
-}
-
 // src/client/cursor.js
 var PICK_POSITION_MAX_CAMERA_HEIGHT = 1e5;
 var HUD_SAMPLE_INTERVAL_MS = 180;
@@ -3026,46 +4425,6 @@ var formatCursor = (Cesium, carto) => {
   const height = Math.abs(carto.height) < 0.05 ? 0 : carto.height;
   return `${lon}, ${lat} · ${t("hud.elevation", { value: formatHeight(height) })}`;
 };
-
-// src/client/preferences.js
-var AUTO_OPEN_KEY = "dsh.digital-earth.autoOpenPanel";
-var readAutoOpen = () => {
-  try {
-    const stored = window.localStorage.getItem(AUTO_OPEN_KEY);
-    return stored === null ? true : stored === "1";
-  } catch {
-    return true;
-  }
-};
-var writeAutoOpen = (value) => {
-  try {
-    window.localStorage.setItem(AUTO_OPEN_KEY, value ? "1" : "0");
-  } catch {
-  }
-};
-var toolArg = (block, key) => {
-  const call = block?.call;
-  if (typeof call?.argsRaw === "string") {
-    try {
-      const parsed = JSON.parse(call.argsRaw);
-      if (parsed && typeof parsed === "object" && typeof parsed[key] === "string") return parsed[key];
-    } catch {
-    }
-  }
-  const view = block?.args;
-  if (view && typeof view === "object") {
-    try {
-      if (typeof view.text === "function") {
-        const text = view.text(key);
-        if (typeof text === "string" && text !== "") return text;
-      }
-      if (typeof view[key] === "string") return view[key];
-    } catch {
-    }
-  }
-  return void 0;
-};
-var folderName = (dir) => String(dir).replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(dir);
 
 // src/client/scene-store.js
 var SCENE_STORE_PREFIX = "dsh.digital-earth.scene.";
@@ -3532,6 +4891,23 @@ function combinedBoundingSphere(Cesium, layers) {
   }
   return new Cesium.BoundingSphere(center, radius);
 }
+function frameLoadedTileset(viewer, Cesium, tileset) {
+  const sphere = tileset?.boundingSphere;
+  const camera = viewer?.camera;
+  if (!camera || !sphere?.center || !Number.isFinite(sphere.radius) || sphere.radius < 0) return false;
+  try {
+    camera.cancelFlight();
+    const target = new Cesium.BoundingSphere(sphere.center, Math.max(1, sphere.radius) * 1.15);
+    camera.viewBoundingSphere(target, new Cesium.HeadingPitchRange(0, -Math.PI / 2, 0));
+    if (Cesium.Matrix4?.IDENTITY && typeof camera.lookAtTransform === "function") {
+      camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+    }
+    viewer.scene.requestRender();
+    return true;
+  } catch {
+    return false;
+  }
+}
 function frameAllLayers(viewer, Cesium, layers, duration) {
   if (!viewer || !Cesium) return false;
   const sphere = combinedBoundingSphere(Cesium, layers);
@@ -3560,7 +4936,7 @@ function parseLonLat(value) {
   if (typeof value !== "string") return null;
   const parts = value.trim().split(/[\s,，]+/).filter(Boolean);
   if (parts.length < 2 || parts.length > 3) return null;
-  const numbers = parts.map((part) => Number(part));
+  const numbers = parts.map((part2) => Number(part2));
   if (!numbers.every((number) => Number.isFinite(number))) return null;
   const [lon, lat, height] = numbers;
   if (lon < -180 || lon > 180) return null;
@@ -6107,6 +7483,7 @@ function createCommandBridge(deps) {
   const drawAgentOverlay = deps.drawAgentOverlay;
   const measureAgentOverlay = deps.measureAgentOverlay;
   const buildSceneReport = deps.buildSceneReport;
+  const getSelection = deps.getSelection;
   async function runCommand(action, args = {}, session = null) {
     const Cesium = cesiumRef.current;
     const viewer = viewerRef.current;
@@ -6199,11 +7576,13 @@ function createCommandBridge(deps) {
       const localTilesBase = typeof metaRef.current?.tilesBase === "string" ? metaRef.current.tilesBase : "";
       const isHostTilesUrl = localTilesBase !== "" && url.startsWith(localTilesBase);
       if (!/^https?:\/\//i.test(url) && !isHostTilesUrl) throw new Error(t2("agent.missingUrl"));
-      const label = rawPath ? rawPath.replace(/\\/g, "/").split("/").filter(Boolean).slice(-2).join("/") : void 0;
+      const requestedName = typeof args.name === "string" ? args.name.trim() : "";
+      const label = requestedName !== "" ? requestedName : rawPath ? rawPath.replace(/\\/g, "/").split("/").filter(Boolean).slice(-2).join("/") : void 0;
       const source = rawPath && !/^https?:\/\//i.test(rawPath) ? { kind: "local", path: rawPath } : { kind: "remote", url: rawPath || url };
       const layer = await loadTileset(url, label, source);
       return {
         loaded: true,
+        ...layer.framing ? { framing: layer.framing } : {},
         layer: { id: layer.id, name: layer.name, url: redactUrl2(layer.url) },
         view: (await collectSceneStatus()).view,
         layers_count: layersRef.current.length
@@ -6277,6 +7656,7 @@ function createCommandBridge(deps) {
           pitch: Cesium.Math.toRadians(pitch),
           roll: 0
         },
+        ...Cesium.Matrix4?.IDENTITY ? { endTransform: Cesium.Matrix4.IDENTITY } : {},
         duration
       });
       await delay(duration * 1e3 + 200);
@@ -6337,9 +7717,318 @@ function createCommandBridge(deps) {
         failed: report.failed
       };
     }
+    if (action === "get_selection") {
+      const sel = typeof getSelection === "function" ? getSelection() : null;
+      return normalizeSelection(sel);
+    }
     throw new Error(t2("agent.badAction", { action: String(action) }));
   }
   return { runCommand };
+}
+var NO_GEOMETRY_SELECTION_KINDS = /* @__PURE__ */ new Set(["screen", "objects"]);
+var POLYGON_SELECTION_KINDS = /* @__PURE__ */ new Set(["rectangle", "box", "lasso", "vision", "area"]);
+function noSelectionResult(reason) {
+  return { ok: true, selection: null, reason };
+}
+function selectionCapturedAt(value) {
+  if (Number.isFinite(value)) return Math.round(value);
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return Date.now();
+}
+function copySelectionRing(source) {
+  if (!Array.isArray(source)) return null;
+  const ring = [];
+  for (const point of source) {
+    if (!Array.isArray(point)) return null;
+    ring.push([point[0], point[1]]);
+  }
+  return ring;
+}
+function closeSelectionRing(ring) {
+  const first = ring[0];
+  const last = ring[ring.length - 1];
+  if (first && last && (first[0] !== last[0] || first[1] !== last[1])) ring.push([first[0], first[1]]);
+  return ring;
+}
+function isUsableSelectionRing(ring) {
+  return ring.length >= 4 && ring.every(([lon, lat]) => Number.isFinite(lon) && Number.isFinite(lat));
+}
+function normalizePointSelection(sel, capturedAt) {
+  const lon = Number.isFinite(sel.lon) ? sel.lon : sel.point?.[0];
+  const lat = Number.isFinite(sel.lat) ? sel.lat : sel.point?.[1];
+  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return noSelectionResult("invalid_selection");
+  const fallbackHeight = sel.point?.[2];
+  const height = Number.isFinite(sel.height) ? sel.height : Number.isFinite(fallbackHeight) ? fallbackHeight : null;
+  return {
+    ok: true,
+    selection: { mode: "point", polygon_wgs84: null, pick_lonlat: [lon, lat, height], capturedAt }
+  };
+}
+function normalizePolygonSelection(sel, capturedAt) {
+  const source = Array.isArray(sel.ring) ? sel.ring : sel.polygon?.coordinates?.[0];
+  const copied = copySelectionRing(source);
+  const ring = copied ? closeSelectionRing(copied) : null;
+  if (!ring || !isUsableSelectionRing(ring)) return noSelectionResult("invalid_selection");
+  const mode = sel.kind === "rectangle" || sel.kind === "box" ? "box" : sel.kind;
+  return {
+    ok: true,
+    selection: {
+      mode,
+      polygon_wgs84: { type: "Polygon", coordinates: [ring] },
+      pick_lonlat: null,
+      capturedAt
+    }
+  };
+}
+function normalizeSelection(sel) {
+  if (sel === null || typeof sel !== "object" || Array.isArray(sel)) return noSelectionResult("no_ground_geometry");
+  if (NO_GEOMETRY_SELECTION_KINDS.has(sel.kind)) return noSelectionResult("no_ground_geometry");
+  const capturedAt = selectionCapturedAt(sel.created_at);
+  if (sel.kind === "point") return normalizePointSelection(sel, capturedAt);
+  if (POLYGON_SELECTION_KINDS.has(sel.kind)) return normalizePolygonSelection(sel, capturedAt);
+  return noSelectionResult("invalid_selection");
+}
+
+// src/client/scene/camera-pose.js
+var MIN_PITCH_DEG = -89;
+var MAX_PITCH_DEG = -1;
+var DEFAULT_FOV_DEG = 60;
+var RAD_TO_DEG2 = 180 / Math.PI;
+var DEG_TO_RAD = Math.PI / 180;
+var DEFAULT_CAMERA_POSE = Object.freeze({
+  headingDeg: 0,
+  pitchDeg: -45,
+  rangeM: 1e3,
+  fovDeg: 60,
+  fovVerticalDeg: 60,
+  targetOffsetEnu: Object.freeze([0, 0, 0])
+});
+var isFiniteNumber2 = (value) => typeof value === "number" && Number.isFinite(value);
+function isTriple2(value) {
+  if (value === null || value === void 0 || value.length !== 3) return false;
+  for (let i = 0; i < 3; i += 1) if (!isFiniteNumber2(value[i])) return false;
+  return true;
+}
+var clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+var toDegrees = (radians) => radians * RAD_TO_DEG2;
+var toRadians = (degrees) => degrees * DEG_TO_RAD;
+var normalizeHeading = (degrees) => (degrees % 360 + 360) % 360;
+function verticalFovRadians(fov, aspectRatio) {
+  if (!isFiniteNumber2(aspectRatio) || aspectRatio <= 0 || aspectRatio <= 1) return fov;
+  return 2 * Math.atan(Math.tan(fov / 2) / aspectRatio);
+}
+function buildEnuFrame(Cesium, anchorWgs84) {
+  if (!Cesium || !Cesium.Cartesian3 || !Cesium.Transforms || !Cesium.Matrix4) return null;
+  if (!isTriple2(anchorWgs84)) return null;
+  const originEcef = Cesium.Cartesian3.fromDegrees(anchorWgs84[0], anchorWgs84[1], anchorWgs84[2]);
+  if (!originEcef) return null;
+  const enuToEcef = Cesium.Transforms.eastNorthUpToFixedFrame(originEcef);
+  if (!enuToEcef) return null;
+  const ecefToEnu = Cesium.Matrix4.inverse(enuToEcef, new Cesium.Matrix4());
+  if (!ecefToEnu) return null;
+  return { originEcef, enuToEcef, ecefToEnu };
+}
+function readCameraPose(Cesium, viewer, anchorWgs84) {
+  const camera = viewer?.camera;
+  if (!Cesium || !camera || !camera.positionWC || !camera.directionWC) return null;
+  const frame = buildEnuFrame(Cesium, anchorWgs84);
+  if (!frame) return null;
+  const camEnu = Cesium.Matrix4.multiplyByPoint(frame.ecefToEnu, camera.positionWC, new Cesium.Cartesian3());
+  const dirEnu = Cesium.Matrix4.multiplyByPointAsVector(frame.ecefToEnu, camera.directionWC, new Cesium.Cartesian3());
+  if (!camEnu || !dirEnu) return null;
+  const t2 = -camEnu.z / dirEnu.z;
+  let target;
+  let range;
+  if (Number.isFinite(t2) && t2 > 0) {
+    target = new Cesium.Cartesian3(camEnu.x + t2 * dirEnu.x, camEnu.y + t2 * dirEnu.y, camEnu.z + t2 * dirEnu.z);
+    range = t2;
+  } else {
+    const distance = Cesium.Cartesian3.magnitude(camEnu);
+    if (!Number.isFinite(distance) || distance === 0) return null;
+    const direction = Cesium.Cartesian3.normalize(dirEnu, new Cesium.Cartesian3());
+    target = new Cesium.Cartesian3(camEnu.x + direction.x * distance, camEnu.y + direction.y * distance, camEnu.z + direction.z * distance);
+    range = distance;
+  }
+  const targetWorld = Cesium.Matrix4.multiplyByPoint(frame.enuToEcef, target, new Cesium.Cartesian3());
+  const targetFrame = Cesium.Transforms.eastNorthUpToFixedFrame(targetWorld);
+  if (!targetFrame) return null;
+  const targetEcefToEnu = Cesium.Matrix4.inverse(targetFrame, new Cesium.Matrix4());
+  if (!targetEcefToEnu) return null;
+  const dirTargetEnu = Cesium.Matrix4.multiplyByPointAsVector(targetEcefToEnu, camera.directionWC, new Cesium.Cartesian3());
+  const dirLength = Cesium.Cartesian3.magnitude(dirTargetEnu);
+  if (!Number.isFinite(dirLength) || dirLength === 0) return null;
+  const east = dirTargetEnu.x / dirLength;
+  const north = dirTargetEnu.y / dirLength;
+  const up = dirTargetEnu.z / dirLength;
+  const headingDeg = normalizeHeading(toDegrees(Math.atan2(east, north)));
+  const pitchDeg = clamp(toDegrees(Math.asin(clamp(up, -1, 1))), MIN_PITCH_DEG, MAX_PITCH_DEG);
+  const fov = camera.frustum?.fov;
+  const hasFov = isFiniteNumber2(fov) && fov > 0;
+  const fovDeg = hasFov ? toDegrees(fov) : DEFAULT_FOV_DEG;
+  const fovVerticalDeg = hasFov ? toDegrees(verticalFovRadians(fov, camera.frustum?.aspectRatio)) : DEFAULT_FOV_DEG;
+  return Object.freeze({
+    headingDeg,
+    pitchDeg,
+    rangeM: Math.max(1, range),
+    targetOffsetEnu: Object.freeze([target.x, target.y, target.z]),
+    fovDeg,
+    fovVerticalDeg
+  });
+}
+function applyCameraPose(Cesium, viewer, anchorWgs84, targetPose) {
+  const camera = viewer?.camera;
+  if (!Cesium || !camera || typeof camera.lookAtTransform !== "function") return null;
+  if (typeof Cesium.HeadingPitchRange !== "function" || !targetPose || typeof targetPose !== "object") return null;
+  const { headingDeg, pitchDeg, rangeM } = targetPose;
+  if (!isFiniteNumber2(headingDeg) || !isFiniteNumber2(pitchDeg) || !isFiniteNumber2(rangeM)) return null;
+  if (!isTriple2(targetPose.targetOffsetEnu)) return null;
+  const frame = buildEnuFrame(Cesium, anchorWgs84);
+  if (!frame) return null;
+  const [east, north, up] = targetPose.targetOffsetEnu;
+  const targetWorld = Cesium.Matrix4.multiplyByPoint(frame.enuToEcef, new Cesium.Cartesian3(east, north, up), new Cesium.Cartesian3());
+  const targetFrame = Cesium.Transforms.eastNorthUpToFixedFrame(targetWorld);
+  if (!targetFrame) return null;
+  const hpr = new Cesium.HeadingPitchRange(
+    toRadians(normalizeHeading(headingDeg)),
+    toRadians(clamp(pitchDeg, MIN_PITCH_DEG, MAX_PITCH_DEG)),
+    Math.max(1, rangeM)
+  );
+  camera.lookAtTransform(targetFrame, hpr);
+  camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+  return readCameraPose(Cesium, viewer, anchorWgs84);
+}
+
+// src/client/scene/surface-extension.js
+var noop2 = () => {
+};
+var FLY_VIEW_DEFAULTS = Object.freeze({ height: 1500, heading: 0, pitch: -45 });
+var finiteOr = (value, fallback) => typeof value === "number" && Number.isFinite(value) ? value : fallback;
+function buildSurfaceDeps(handles = {}) {
+  const {
+    sessionId = null,
+    docked = false,
+    cesiumRef,
+    viewerRef,
+    layersRef,
+    getCesium = () => cesiumRef?.current,
+    getViewer = () => viewerRef?.current,
+    getLayers = () => layersRef?.current,
+    getSelection,
+    flyToLayer,
+    flyToView,
+    setLayerVisible,
+    loadTileset,
+    subscribeViewerReady
+  } = handles;
+  const layerRows = () => getLayers() ?? [];
+  const cameraListeners = /* @__PURE__ */ new Set();
+  let cameraEvent = null;
+  let releaseReady = null;
+  const dispatchCameraMove = () => {
+    for (const callback of [...cameraListeners]) {
+      try {
+        callback();
+      } catch {
+      }
+    }
+  };
+  const attachCamera = () => {
+    if (cameraEvent !== null || cameraListeners.size === 0) return;
+    const event = getViewer()?.camera?.moveEnd;
+    if (!event) return;
+    cameraEvent = event;
+    event.addEventListener(dispatchCameraMove);
+  };
+  const detachCamera = () => {
+    cameraEvent?.removeEventListener(dispatchCameraMove);
+    cameraEvent = null;
+    releaseReady?.();
+    releaseReady = null;
+  };
+  const waitForViewer = () => {
+    if (releaseReady !== null || cameraEvent !== null || typeof subscribeViewerReady !== "function") return;
+    let waiting = true;
+    const release = subscribeViewerReady(() => {
+      if (!waiting) return;
+      waiting = false;
+      releaseReady = null;
+      attachCamera();
+    });
+    if (waiting && typeof release === "function") releaseReady = release;
+  };
+  return {
+    sessionId,
+    docked,
+    readPose: (anchor) => readCameraPose(getCesium(), getViewer(), anchor),
+    applyPose: (anchor, pose) => applyCameraPose(getCesium(), getViewer(), anchor, pose),
+    getSelection: () => getSelection() ?? null,
+    getLayers: () => (getLayers() ?? []).map(({ id, name, visible }) => ({ id, name, visible })),
+    flyTo: (args) => {
+      if (args?.layerId) return flyToLayer(args.layerId) ?? null;
+      if (args?.view) return flyToView(args.view) ?? null;
+      if (Number.isFinite(args?.lon) && Number.isFinite(args?.lat)) {
+        const view = {
+          lon: args.lon,
+          lat: args.lat,
+          height: finiteOr(args.height, FLY_VIEW_DEFAULTS.height),
+          heading: finiteOr(args.heading, FLY_VIEW_DEFAULTS.heading),
+          pitch: finiteOr(args.pitch, FLY_VIEW_DEFAULTS.pitch)
+        };
+        return flyToView(view) ?? null;
+      }
+      return null;
+    },
+    setLayerVisible: (token, visible) => {
+      if (typeof token !== "string" || token === "") return null;
+      const rows = layerRows();
+      const row = rows.find((item) => item.id === token) ?? rows.find((item) => String(item.name).toLowerCase() === token.toLowerCase());
+      if (!row) return null;
+      setLayerVisible(row.id, Boolean(visible));
+      return { id: row.id, visible: Boolean(visible) };
+    },
+    loadLayer: (args) => {
+      const url = args?.url;
+      if (typeof url !== "string" || url === "") return null;
+      return loadTileset(url, typeof args.name === "string" ? args.name : "", args.source ?? null, { fly: args.fly !== false });
+    },
+    onCameraMove: (callback) => {
+      if (typeof callback !== "function") return noop2;
+      cameraListeners.add(callback);
+      attachCamera();
+      if (cameraEvent === null) waitForViewer();
+      return () => {
+        if (!cameraListeners.delete(callback)) return;
+        if (cameraListeners.size === 0) detachCamera();
+      };
+    }
+  };
+}
+function useViewerSurfaceExtension(handles) {
+  return useSurfaceExtensionBinding(buildSurfaceDeps(handles));
+}
+function onViewerReady(viewerRef, callback) {
+  if (typeof callback !== "function") return noop2;
+  if (viewerRef.current !== null) {
+    callback(viewerRef.current);
+    return noop2;
+  }
+  const waiters = viewerRef.waiters ?? (viewerRef.waiters = /* @__PURE__ */ new Set());
+  waiters.add(callback);
+  return () => waiters.delete(callback);
+}
+function announceViewerReady(viewerRef, viewer) {
+  const waiters = viewerRef.waiters;
+  if (waiters === void 0) return;
+  for (const callback of [...waiters]) {
+    try {
+      callback(viewer);
+    } catch {
+    }
+  }
+  waiters.clear();
 }
 
 // src/client/scene/report.js
@@ -7468,7 +9157,7 @@ function createShaderEngine(deps) {
 }
 
 // src/client/theme.js
-var import_react3 = __toESM(require("react"), 1);
+var import_react6 = __toESM(require("react"), 1);
 var darkFromEnvironment = () => {
   const theme = service("theme");
   const snapshot = theme?.getTheme?.();
@@ -7484,7 +9173,7 @@ var darkFromEnvironment = () => {
   return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
 };
 function useEnvironmentDark() {
-  const subscribe = import_react3.default.useCallback((callback) => {
+  const subscribe = import_react6.default.useCallback((callback) => {
     const theme = service("theme");
     const disposers = [];
     if (theme && typeof getAppCtx()?.on === "function") disposers.push(getAppCtx().on("theme/change", callback));
@@ -7497,11 +9186,11 @@ function useEnvironmentDark() {
       for (const dispose of disposers) dispose();
     };
   }, []);
-  return import_react3.default.useSyncExternalStore(subscribe, darkFromEnvironment);
+  return import_react6.default.useSyncExternalStore(subscribe, darkFromEnvironment);
 }
 
 // src/client/ui/cards.js
-var import_react6 = __toESM(require("react"), 1);
+var import_react9 = __toESM(require("react"), 1);
 
 // src/client/analysis/profile-metrics.js
 var DEFAULT_WIDTH_M = 7;
@@ -7751,16 +9440,16 @@ function profileSvg(metrics, labels = {}) {
 }
 
 // src/client/ui/shader-elevation.js
-var import_react4 = __toESM(require("react"), 1);
-var h2 = import_react4.default.createElement;
+var import_react7 = __toESM(require("react"), 1);
+var h3 = import_react7.default.createElement;
 function useShaderElevation(target, getScene) {
   const tileset = target?.layer?.tileset;
-  const sceneRef = import_react4.default.useRef(getScene);
+  const sceneRef = import_react7.default.useRef(getScene);
   sceneRef.current = getScene;
-  const abortRef = import_react4.default.useRef(null);
-  const [range, setRange] = import_react4.default.useState(null);
-  const [busy, setBusy] = import_react4.default.useState(false);
-  const refresh = import_react4.default.useCallback(async (force = false) => {
+  const abortRef = import_react7.default.useRef(null);
+  const [range, setRange] = import_react7.default.useState(null);
+  const [busy, setBusy] = import_react7.default.useState(false);
+  const refresh = import_react7.default.useCallback(async (force = false) => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -7788,7 +9477,7 @@ function useShaderElevation(target, getScene) {
       if (!controller.signal.aborted) setBusy(false);
     }
   }, [tileset]);
-  import_react4.default.useEffect(() => {
+  import_react7.default.useEffect(() => {
     void refresh();
     return () => abortRef.current?.abort();
   }, [refresh]);
@@ -7804,20 +9493,20 @@ function elevationSliderBounds(range, form) {
 }
 function ElevationLegend({ range, minimum, maximum, t: t2, onFit, busy }) {
   const outside = range && (maximum < range.minimum || minimum > range.maximum);
-  return h2(
+  return h3(
     "div",
     { className: "mv-elevation-legend" },
-    h2("p", null, t2("shader.elevationPurpose")),
-    h2("div", { className: "ramp", role: "img", "aria-label": t2("shader.elevationScale", { min: minimum.toFixed(1), max: maximum.toFixed(1) }) }),
-    h2("div", { className: "ticks" }, h2("span", null, `${minimum.toFixed(1)} m`), h2("span", null, `${((minimum + maximum) / 2).toFixed(1)} m`), h2("span", null, `${maximum.toFixed(1)} m`)),
-    h2("p", { className: outside ? "warning" : "" }, outside ? t2("shader.rangeOutside") : t2(range?.source === "visible_surface" ? "shader.rangeSampled" : "shader.rangeBounds")),
-    h2("button", { type: "button", className: "mv-cta", disabled: busy, onClick: onFit }, t2(busy ? "shader.rangeReading" : "shader.fitRange"))
+    h3("p", null, t2("shader.elevationPurpose")),
+    h3("div", { className: "ramp", role: "img", "aria-label": t2("shader.elevationScale", { min: minimum.toFixed(1), max: maximum.toFixed(1) }) }),
+    h3("div", { className: "ticks" }, h3("span", null, `${minimum.toFixed(1)} m`), h3("span", null, `${((minimum + maximum) / 2).toFixed(1)} m`), h3("span", null, `${maximum.toFixed(1)} m`)),
+    h3("p", { className: outside ? "warning" : "" }, outside ? t2("shader.rangeOutside") : t2(range?.source === "visible_surface" ? "shader.rangeSampled" : "shader.rangeBounds")),
+    h3("button", { type: "button", className: "mv-cta", disabled: busy, onClick: onFit }, t2(busy ? "shader.rangeReading" : "shader.fitRange"))
   );
 }
 
 // src/client/ui/resizable.js
-var import_react5 = __toESM(require("react"), 1);
-var h3 = import_react5.default.createElement;
+var import_react8 = __toESM(require("react"), 1);
+var h4 = import_react8.default.createElement;
 var STORAGE_KEY = "mv.panel-sizes.v1";
 var STEP = 16;
 function clampSize(value, min, max) {
@@ -7860,23 +9549,23 @@ function usePanelResize({
   minHeight = 140,
   maxHeight = 720
 } = {}) {
-  const stored = import_react5.default.useMemo(() => readPanelSizes()[storageKey] ?? {}, [storageKey]);
-  const initial = import_react5.default.useMemo(() => {
+  const stored = import_react8.default.useMemo(() => readPanelSizes()[storageKey] ?? {}, [storageKey]);
+  const initial = import_react8.default.useMemo(() => {
     const bounds = viewportBounds(maxWidth, maxHeight);
     return {
       width: Number.isFinite(stored.width) ? clampSize(stored.width, minWidth, bounds.maxWidth) : initialWidth,
       height: Number.isFinite(stored.height) ? clampSize(stored.height, minHeight, bounds.maxHeight) : initialHeight
     };
   }, [initialHeight, initialWidth, maxHeight, maxWidth, minHeight, minWidth, stored]);
-  const [size, setSize] = import_react5.default.useState(initial);
-  const ref = import_react5.default.useRef(null);
-  const sizeRef = import_react5.default.useRef(size);
+  const [size, setSize] = import_react8.default.useState(initial);
+  const ref = import_react8.default.useRef(null);
+  const sizeRef = import_react8.default.useRef(size);
   sizeRef.current = size;
-  const finish = import_react5.default.useCallback(() => {
+  const finish = import_react8.default.useCallback(() => {
     const current = sizeRef.current;
     if (Number.isFinite(current.width) || Number.isFinite(current.height)) savePanelSize(storageKey, current);
   }, [storageKey]);
-  const start = import_react5.default.useCallback(
+  const start = import_react8.default.useCallback(
     (axis) => (event) => {
       if (event?.button !== 0 || !event?.clientX) return;
       event.preventDefault();
@@ -7921,7 +9610,7 @@ function usePanelResize({
     },
     [finish, initialHeight, initialWidth, maxHeight, maxWidth, minHeight, minWidth, widthDirection]
   );
-  const keyboard = import_react5.default.useCallback(
+  const keyboard = import_react8.default.useCallback(
     (axis) => (event) => {
       const delta = event.shiftKey ? STEP * 3 : STEP;
       const current = sizeRef.current;
@@ -7964,7 +9653,7 @@ function usePanelResize({
   };
 }
 function ResizeHandle({ axis = "width", edge = "left", label, value, onPointerDown, onKeyDown }) {
-  return h3("div", {
+  return h4("div", {
     className: `mv-resize-handle mv-resize-${axis} mv-resize-${edge}`,
     role: "separator",
     tabIndex: 0,
@@ -7978,7 +9667,7 @@ function ResizeHandle({ axis = "width", edge = "left", label, value, onPointerDo
 }
 
 // src/client/ui/cards.js
-var h4 = import_react6.default.createElement;
+var h5 = import_react9.default.createElement;
 var analysisMetric = (value, digits = 1) => typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—";
 var formatVolume = (value) => typeof value === "number" && Number.isFinite(value) ? `${Math.round(value).toLocaleString()} m³` : "—";
 var clampProfileWidth = (value) => {
@@ -8039,7 +9728,7 @@ function AnalysisProfileChart({ points, t: t2 }) {
     }
   }
   if (current.length > 0) segments.push(current.join(" "));
-  return h4(
+  return h5(
     "svg",
     {
       className: "chart",
@@ -8047,7 +9736,7 @@ function AnalysisProfileChart({ points, t: t2 }) {
       role: "img",
       "aria-label": t2("analysis.chart")
     },
-    h4("line", {
+    h5("line", {
       x1: padX,
       y1: height - padY,
       x2: width - padX,
@@ -8055,7 +9744,7 @@ function AnalysisProfileChart({ points, t: t2 }) {
       stroke: "var(--mv-line)"
     }),
     ...segments.map(
-      (pointsText, index) => h4("polyline", {
+      (pointsText, index) => h5("polyline", {
         key: `segment-${index}`,
         points: pointsText,
         fill: "none",
@@ -8065,14 +9754,14 @@ function AnalysisProfileChart({ points, t: t2 }) {
         strokeLinecap: "round"
       })
     ),
-    h4("text", { x: padX, y: padY - 3 }, formatHeight(maximum)),
-    h4("text", { x: padX, y: height - 2 }, formatHeight(minimum)),
-    h4("text", { x: width - padX, y: height - 2, textAnchor: "end" }, formatDistance(maxDistance))
+    h5("text", { x: padX, y: padY - 3 }, formatHeight(maximum)),
+    h5("text", { x: padX, y: height - 2 }, formatHeight(minimum)),
+    h5("text", { x: width - padX, y: height - 2, textAnchor: "end" }, formatDistance(maxDistance))
   );
 }
 function ProfileChartDialog({ metrics, t: t2, onClose }) {
-  const dialogRef = import_react6.default.useRef(null);
-  import_react6.default.useEffect(() => {
+  const dialogRef = import_react9.default.useRef(null);
+  import_react9.default.useEffect(() => {
     const previous = document.activeElement;
     dialogRef.current?.focus();
     const onKey = (event) => {
@@ -8105,26 +9794,26 @@ function ProfileChartDialog({ metrics, t: t2, onClose }) {
   }, []);
   const svg = profileSvg(metrics, profileChartLabels(t2));
   const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-  return h4(
+  return h5(
     "div",
     {
       className: "mv-modal mv-chart-modal",
       onPointerDown: (event) => event.target === event.currentTarget && onClose()
     },
-    h4(
+    h5(
       "div",
       { ref: dialogRef, tabIndex: -1, className: "mv-chart-dialog", role: "dialog", "aria-modal": true, "aria-labelledby": "mv-chart-title" },
-      h4(
+      h5(
         "header",
         null,
-        h4("b", { id: "mv-chart-title" }, t2("profile.chartTitle")),
-        h4("button", { type: "button", className: "mv-icon-btn", title: t2("btn.close"), "aria-label": t2("btn.close"), onClick: onClose }, "✕")
+        h5("b", { id: "mv-chart-title" }, t2("profile.chartTitle")),
+        h5("button", { type: "button", className: "mv-icon-btn", title: t2("btn.close"), "aria-label": t2("btn.close"), onClick: onClose }, "✕")
       ),
-      h4("div", { className: "mv-chart-body" }, h4("img", { src, alt: t2("profile.chartTitle") })),
-      h4(
+      h5("div", { className: "mv-chart-body" }, h5("img", { src, alt: t2("profile.chartTitle") })),
+      h5(
         "div",
         { className: "mv-chart-actions" },
-        h4(
+        h5(
           "button",
           {
             type: "button",
@@ -8133,7 +9822,7 @@ function ProfileChartDialog({ metrics, t: t2, onClose }) {
           },
           t2("profile.exportCsv")
         ),
-        h4(
+        h5(
           "button",
           {
             type: "button",
@@ -8142,16 +9831,16 @@ function ProfileChartDialog({ metrics, t: t2, onClose }) {
           },
           t2("profile.exportSvg")
         ),
-        h4("span", { className: "mv-chart-note" }, t2("profile.note"))
+        h5("span", { className: "mv-chart-note" }, t2("profile.note"))
       )
     )
   );
 }
 function AnalysisCard({ state, t: t2, onClose }) {
-  const [open, setOpen] = import_react6.default.useState(true);
-  const [profileMode, setProfileMode] = import_react6.default.useState("grade");
-  const [profileWidth, setProfileWidth] = import_react6.default.useState(7);
-  const [chartOpen, setChartOpen] = import_react6.default.useState(false);
+  const [open, setOpen] = import_react9.default.useState(true);
+  const [profileMode, setProfileMode] = import_react9.default.useState("grade");
+  const [profileWidth, setProfileWidth] = import_react9.default.useState(7);
+  const [chartOpen, setChartOpen] = import_react9.default.useState(false);
   const resize = usePanelResize({ storageKey: "analysis", initialHeight: null, minHeight: 180, maxHeight: 680 });
   if (!state || !state.result) return null;
   const result = state.result;
@@ -8160,7 +9849,7 @@ function AnalysisCard({ state, t: t2, onClose }) {
   const showProfile = Boolean(profile && profile.valid_count >= 2);
   const heightSource = typeof result.height_source === "string" && result.height_source !== "" ? result.height_source : null;
   const warningCodes = (Array.isArray(result.warnings) ? result.warnings : []).filter((code) => typeof code === "string" && code.trim() !== "").slice(0, 2);
-  const chartBlock = operation === "profile" ? showProfile ? h4(
+  const chartBlock = operation === "profile" ? showProfile ? h5(
     "button",
     {
       type: "button",
@@ -8169,11 +9858,11 @@ function AnalysisCard({ state, t: t2, onClose }) {
       "aria-label": t2("profile.expandChart"),
       onClick: () => setChartOpen(true)
     },
-    h4(AnalysisProfileChart, { points: result.points, t: t2 }),
-    h4("span", { className: "profile-chart-hint" }, t2("profile.expandChart"))
-  ) : h4(AnalysisProfileChart, { points: result.points, t: t2 }) : null;
+    h5(AnalysisProfileChart, { points: result.points, t: t2 }),
+    h5("span", { className: "profile-chart-hint" }, t2("profile.expandChart"))
+  ) : h5(AnalysisProfileChart, { points: result.points, t: t2 }) : null;
   const rows = [];
-  const row = (key, label, value) => rows.push(h4("div", { key, className: "stat" }, h4("span", null, label), h4("b", null, value)));
+  const row = (key, label, value) => rows.push(h5("div", { key, className: "stat" }, h5("span", null, label), h5("b", null, value)));
   if (operation === "profile") {
     const stats = result.stats ?? {};
     row("length", t2("analysis.length"), formatDistance(result.length_m ?? 0));
@@ -8238,14 +9927,14 @@ function AnalysisCard({ state, t: t2, onClose }) {
     );
     row("planes", t2("analysis.clipPlanes"), `${result.planes ?? 1}`);
   }
-  return h4(
+  return h5(
     "div",
     { className: "mv-card mv-analysis", ref: resize.ref, style: resize.style, role: "region", "aria-label": t2(`analysis.title.${operation}`) },
-    h4(
+    h5(
       "header",
       null,
-      h4("span", { className: "title" }, t2(`analysis.title.${operation}`)),
-      h4(
+      h5("span", { className: "title" }, t2(`analysis.title.${operation}`)),
+      h5(
         "button",
         {
           type: "button",
@@ -8257,50 +9946,50 @@ function AnalysisCard({ state, t: t2, onClose }) {
         },
         open ? "▾" : "▸"
       ),
-      h4(
+      h5(
         "button",
         { type: "button", className: "mv-icon-btn", title: t2("analysis.close"), "aria-label": t2("analysis.close"), onClick: onClose },
         "✕"
       )
     ),
-    open ? h4(
+    open ? h5(
       "div",
       { className: "body" },
       chartBlock,
-      heightSource ? h4(
+      heightSource ? h5(
         "div",
         { key: "source", className: "stat" },
-        h4("span", null, t2("analysis.source")),
-        h4("b", null, t2(`analysis.source.${heightSource}`))
+        h5("span", null, t2("analysis.source")),
+        h5("b", null, t2(`analysis.source.${heightSource}`))
       ) : null,
-      warningCodes.length > 0 ? h4(
+      warningCodes.length > 0 ? h5(
         "p",
         { key: "warnings", className: "warnings", title: warningCodes.join(" · ") },
         `${t2("analysis.warnings")}: ${warningCodes.join(" · ")}`
       ) : null,
-      state.layerName ? h4("div", { className: "layer", title: state.layerName }, `${t2("analysis.layer")}: ${state.layerName}`) : null,
+      state.layerName ? h5("div", { className: "layer", title: state.layerName }, `${t2("analysis.layer")}: ${state.layerName}`) : null,
       ...rows,
-      showProfile ? h4(
+      showProfile ? h5(
         "div",
         { key: "profile-tools", className: "profile-tools" },
-        h4(
+        h5(
           "div",
           { className: "profile-row" },
-          h4(
+          h5(
             "select",
             {
               value: profileMode,
               "aria-label": t2("profile.baseline"),
               onChange: (event) => setProfileMode(event.target.value)
             },
-            h4("option", { value: "grade" }, t2("profile.mode.grade")),
-            h4("option", { value: "level" }, t2("profile.mode.level"))
+            h5("option", { value: "grade" }, t2("profile.mode.grade")),
+            h5("option", { value: "level" }, t2("profile.mode.level"))
           ),
-          h4(
+          h5(
             "label",
             { className: "profile-width" },
             t2("profile.width"),
-            h4("input", {
+            h5("input", {
               type: "number",
               min: 1,
               max: 100,
@@ -8311,10 +10000,10 @@ function AnalysisCard({ state, t: t2, onClose }) {
             })
           )
         ),
-        h4(
+        h5(
           "div",
           { className: "profile-row" },
-          h4(
+          h5(
             "button",
             {
               type: "button",
@@ -8323,7 +10012,7 @@ function AnalysisCard({ state, t: t2, onClose }) {
             },
             t2("profile.exportCsv")
           ),
-          h4(
+          h5(
             "button",
             {
               type: "button",
@@ -8337,12 +10026,12 @@ function AnalysisCard({ state, t: t2, onClose }) {
             t2("profile.exportSvg")
           )
         ),
-        h4("p", { className: "profile-note" }, t2("profile.note"))
+        h5("p", { className: "profile-note" }, t2("profile.note"))
       ) : null,
-      h4("p", { className: "hint" }, t2("analysis.hint"))
+      h5("p", { className: "hint" }, t2("analysis.hint"))
     ) : null,
-    chartOpen && showProfile ? h4(ProfileChartDialog, { key: "chart-dialog", metrics: profile, t: t2, onClose: () => setChartOpen(false) }) : null,
-    h4(ResizeHandle, {
+    chartOpen && showProfile ? h5(ProfileChartDialog, { key: "chart-dialog", metrics: profile, t: t2, onClose: () => setChartOpen(false) }) : null,
+    h5(ResizeHandle, {
       axis: "height",
       edge: "bottom",
       label: t2("resize.height"),
@@ -8382,10 +10071,10 @@ function ShaderWorkbench({
   const visibleLayers = layers.filter((layer) => layer.visible);
   const selectedPresets = Array.isArray(form.preset) ? form.preset : [form.preset];
   const presetLabel = (value) => (Array.isArray(value) ? value : [value]).map((item) => t2(`shader.preset.${item}`)).join(" + ");
-  const [live, setLive] = import_react6.default.useState(false);
-  const [comparing, setComparing] = import_react6.default.useState(false);
-  const comparingRef = import_react6.default.useRef(false);
-  import_react6.default.useEffect(
+  const [live, setLive] = import_react9.default.useState(false);
+  const [comparing, setComparing] = import_react9.default.useState(false);
+  const comparingRef = import_react9.default.useRef(false);
+  import_react9.default.useEffect(
     () => () => {
       if (comparingRef.current) onCompare(false);
     },
@@ -8396,7 +10085,7 @@ function ShaderWorkbench({
   const sampledRange = elevation.range?.source === "visible_surface" ? elevation.range : null;
   const heightPreset = selectedPresets.includes("height-false-color");
   const sampledRangeKey = sampledRange ? `${sampledRange.minimum}|${sampledRange.maximum}` : "";
-  import_react6.default.useEffect(() => {
+  import_react9.default.useEffect(() => {
     if (!sampledRange || !heightPreset) return;
     if (form.minHeight !== "" || form.maxHeight !== "") return;
     onField("minHeight", String(sampledRange.minimum));
@@ -8440,14 +10129,14 @@ function ShaderWorkbench({
     stopCompare();
     onResetAll();
   };
-  const sliderField = (key, labelKey, min, max, step, fallback = "") => h4(
+  const sliderField = (key, labelKey, min, max, step, fallback = "") => h5(
     "div",
     { className: "param", key },
-    h4("div", { className: "param-head" }, h4("label", { htmlFor: `mv-shader-${key}` }, t2(labelKey))),
-    h4(
+    h5("div", { className: "param-head" }, h5("label", { htmlFor: `mv-shader-${key}` }, t2(labelKey))),
+    h5(
       "div",
       { className: "param-controls" },
-      h4("input", {
+      h5("input", {
         className: "slider",
         type: "range",
         min,
@@ -8457,7 +10146,7 @@ function ShaderWorkbench({
         "aria-label": t2(labelKey),
         onChange: (event) => changeField(key, event.target.value)
       }),
-      h4("input", {
+      h5("input", {
         className: "number",
         id: `mv-shader-${key}`,
         type: "number",
@@ -8486,38 +10175,38 @@ function ShaderWorkbench({
   if (selectedPresets.includes("water-depth")) {
     paramRows.push(sliderField("waterHeight", "shader.param.waterHeight", bounds.min, bounds.max, bounds.step, "0"), sliderField("depthMax", "shader.param.depthMax", 0.5, Math.max(50, Math.min(500, Number(form.depthMax) || 50, (elevation.range?.maximum ?? 50) - (elevation.range?.minimum ?? 0))), 0.5, "50"));
   }
-  const params = paramRows.length > 0 ? h4("div", { className: "params" }, ...paramRows) : null;
+  const params = paramRows.length > 0 ? h5("div", { className: "params" }, ...paramRows) : null;
   const thumb = (preset) => {
     const viewBox = "0 0 96 40";
     const common = { viewBox, preserveAspectRatio: "none", className: "thumb-svg", "aria-hidden": true };
     if (preset === "height-false-color") {
-      return h4(
+      return h5(
         "svg",
         common,
-        h4(
+        h5(
           "defs",
           null,
-          h4(
+          h5(
             "linearGradient",
             { id: "mv-thumb-ramp", x1: "0", y1: "0", x2: "1", y2: "0" },
-            h4("stop", { offset: "0", stopColor: "#172466" }),
-            h4("stop", { offset: "0.28", stopColor: "#157db3" }),
-            h4("stop", { offset: "0.52", stopColor: "#3dcc99" }),
-            h4("stop", { offset: "0.78", stopColor: "#fcc951" }),
-            h4("stop", { offset: "1", stopColor: "#f05c4d" })
+            h5("stop", { offset: "0", stopColor: "#172466" }),
+            h5("stop", { offset: "0.28", stopColor: "#157db3" }),
+            h5("stop", { offset: "0.52", stopColor: "#3dcc99" }),
+            h5("stop", { offset: "0.78", stopColor: "#fcc951" }),
+            h5("stop", { offset: "1", stopColor: "#f05c4d" })
           )
         ),
-        h4("rect", { width: "96", height: "40", fill: "url(#mv-thumb-ramp)", opacity: "0.9" }),
-        h4("path", { d: "M0 34 L18 22 L34 28 L52 12 L70 18 L96 6 L96 40 L0 40 Z", fill: "rgba(8,14,24,.35)" })
+        h5("rect", { width: "96", height: "40", fill: "url(#mv-thumb-ramp)", opacity: "0.9" }),
+        h5("path", { d: "M0 34 L18 22 L34 28 L52 12 L70 18 L96 6 L96 40 L0 40 Z", fill: "rgba(8,14,24,.35)" })
       );
     }
     if (preset === "contour") {
-      return h4(
+      return h5(
         "svg",
         common,
-        h4("rect", { width: "96", height: "40", fill: "#0e1620" }),
+        h5("rect", { width: "96", height: "40", fill: "#0e1620" }),
         ...[0, 1, 2, 3].map(
-          (index) => h4("path", {
+          (index) => h5("path", {
             key: index,
             d: `M0 ${10 + index * 7} C 16 ${4 + index * 8}, 32 ${18 + index * 6}, 48 ${10 + index * 7} S 80 ${2 + index * 9}, 96 ${12 + index * 6}`,
             fill: "none",
@@ -8529,44 +10218,44 @@ function ShaderWorkbench({
       );
     }
     if (preset === "scan") {
-      return h4(
+      return h5(
         "svg",
         common,
-        h4("rect", { width: "96", height: "40", fill: "#0b1119" }),
+        h5("rect", { width: "96", height: "40", fill: "#0b1119" }),
         ...[0, 1, 2, 3, 4].map(
-          (index) => h4("line", { key: index, x1: "0", y1: 8 + index * 8, x2: "96", y2: 8 + index * 8, stroke: "#243244", strokeWidth: "0.5" })
+          (index) => h5("line", { key: index, x1: "0", y1: 8 + index * 8, x2: "96", y2: 8 + index * 8, stroke: "#243244", strokeWidth: "0.5" })
         ),
-        h4(
+        h5(
           "defs",
           null,
-          h4(
+          h5(
             "linearGradient",
             { id: "mv-thumb-scan", x1: "0", y1: "0", x2: "1", y2: "0" },
-            h4("stop", { offset: "0", stopColor: "rgba(55,230,255,0)" }),
-            h4("stop", { offset: "0.5", stopColor: "rgba(55,230,255,.85)" }),
-            h4("stop", { offset: "1", stopColor: "rgba(55,230,255,0)" })
+            h5("stop", { offset: "0", stopColor: "rgba(55,230,255,0)" }),
+            h5("stop", { offset: "0.5", stopColor: "rgba(55,230,255,.85)" }),
+            h5("stop", { offset: "1", stopColor: "rgba(55,230,255,0)" })
           )
         ),
-        h4("rect", { x: "30", y: "14", width: "36", height: "12", fill: "url(#mv-thumb-scan)" })
+        h5("rect", { x: "30", y: "14", width: "36", height: "12", fill: "url(#mv-thumb-scan)" })
       );
     }
     if (preset === "water") {
-      return h4(
+      return h5(
         "svg",
         common,
-        h4(
+        h5(
           "defs",
           null,
-          h4(
+          h5(
             "linearGradient",
             { id: "mv-thumb-water", x1: "0", y1: "0", x2: "0", y2: "1" },
-            h4("stop", { offset: "0", stopColor: "#0b2b52" }),
-            h4("stop", { offset: "1", stopColor: "#1b6fae" })
+            h5("stop", { offset: "0", stopColor: "#0b2b52" }),
+            h5("stop", { offset: "1", stopColor: "#1b6fae" })
           )
         ),
-        h4("rect", { width: "96", height: "40", fill: "url(#mv-thumb-water)" }),
+        h5("rect", { width: "96", height: "40", fill: "url(#mv-thumb-water)" }),
         ...[0, 1, 2].map(
-          (index) => h4("path", {
+          (index) => h5("path", {
             key: index,
             d: `M0 ${14 + index * 8} Q 12 ${8 + index * 8}, 24 ${14 + index * 8} T 48 ${14 + index * 8} T 72 ${14 + index * 8} T 96 ${14 + index * 8}`,
             fill: "none",
@@ -8577,28 +10266,28 @@ function ShaderWorkbench({
         )
       );
     }
-    return h4(
+    return h5(
       "svg",
       common,
-      h4(
+      h5(
         "defs",
         null,
-        h4(
+        h5(
           "linearGradient",
           { id: "mv-thumb-depth", x1: "0", y1: "0", x2: "0", y2: "1" },
-          h4("stop", { offset: "0", stopColor: "#67e8f9" }),
-          h4("stop", { offset: "0.55", stopColor: "#0e7490" }),
-          h4("stop", { offset: "1", stopColor: "#0b1e4b" })
+          h5("stop", { offset: "0", stopColor: "#67e8f9" }),
+          h5("stop", { offset: "0.55", stopColor: "#0e7490" }),
+          h5("stop", { offset: "1", stopColor: "#0b1e4b" })
         )
       ),
-      h4("rect", { width: "96", height: "40", fill: "url(#mv-thumb-depth)" }),
-      h4("line", { x1: "0", y1: "16", x2: "96", y2: "16", stroke: "rgba(255,255,255,.65)", strokeWidth: "0.8" })
+      h5("rect", { width: "96", height: "40", fill: "url(#mv-thumb-depth)" }),
+      h5("line", { x1: "0", y1: "16", x2: "96", y2: "16", stroke: "rgba(255,255,255,.65)", strokeWidth: "0.8" })
     );
   };
   const presetChip = (preset) => {
     const selected = selectedPresets.includes(preset);
     const order = selected ? selectedPresets.indexOf(preset) + 1 : 0;
-    return h4(
+    return h5(
       "button",
       {
         key: preset,
@@ -8608,56 +10297,56 @@ function ShaderWorkbench({
         "aria-pressed": selected,
         onClick: () => onPreset(preset)
       },
-      h4("span", { className: "thumb" }, thumb(preset)),
-      h4("span", { className: "preset-name" }, t2(`shader.preset.${preset}`)),
-      order > 0 ? h4("span", { className: "order-badge", "aria-hidden": true }, `${order}`) : null
+      h5("span", { className: "thumb" }, thumb(preset)),
+      h5("span", { className: "preset-name" }, t2(`shader.preset.${preset}`)),
+      order > 0 ? h5("span", { className: "order-badge", "aria-hidden": true }, `${order}`) : null
     );
   };
-  const orderList = selectedPresets.length > 1 ? h4(
+  const orderList = selectedPresets.length > 1 ? h5(
     "div",
     { className: "order", role: "list", "aria-label": t2("shader.orderLabel") },
     ...selectedPresets.map(
-      (preset, index) => h4(
+      (preset, index) => h5(
         "div",
         { key: preset, className: "order-item", role: "listitem" },
-        h4("span", { className: "index" }, `${index + 1}`),
-        h4("span", { className: "order-name", title: t2(`shader.preset.${preset}`) }, t2(`shader.preset.${preset}`)),
-        h4(
+        h5("span", { className: "index" }, `${index + 1}`),
+        h5("span", { className: "order-name", title: t2(`shader.preset.${preset}`) }, t2(`shader.preset.${preset}`)),
+        h5(
           "button",
           { type: "button", className: "mv-icon-btn", title: t2("shader.moveUp"), disabled: index === 0, onClick: () => onPresetMove(preset, -1) },
           "↑"
         ),
-        h4(
+        h5(
           "button",
           { type: "button", className: "mv-icon-btn", title: t2("shader.moveDown"), disabled: index === selectedPresets.length - 1, onClick: () => onPresetMove(preset, 1) },
           "↓"
         ),
-        h4("button", { type: "button", className: "mv-icon-btn", title: t2("shader.removePreset"), onClick: () => onPreset(preset) }, "✕")
+        h5("button", { type: "button", className: "mv-icon-btn", title: t2("shader.removePreset"), onClick: () => onPreset(preset) }, "✕")
       )
     )
   ) : null;
-  return h4(
+  return h5(
     "div",
     { className: "mv-card mv-shader", ref: resize.ref, style: resize.style, role: "region", "aria-label": t2("shader.title") },
-    h4(
+    h5(
       "header",
       null,
-      h4("span", { className: "title" }, t2("shader.title")),
-      h4("span", { className: "subtitle" }, targetName !== "" ? t2("shader.targetChip", { name: targetName }) : t2("shader.targetNone")),
-      h4(
+      h5("span", { className: "title" }, t2("shader.title")),
+      h5("span", { className: "subtitle" }, targetName !== "" ? t2("shader.targetChip", { name: targetName }) : t2("shader.targetNone")),
+      h5(
         "button",
         { type: "button", className: "mv-icon-btn", title: t2("shader.close"), "aria-label": t2("shader.close"), onClick: onClose },
         "✕"
       )
     ),
-    h4(
+    h5(
       "div",
       { className: "body" },
-      h4(
+      h5(
         "div",
         { className: "field" },
-        h4("label", { htmlFor: "mv-shader-layer" }, t2("shader.layerLabel")),
-        h4(
+        h5("label", { htmlFor: "mv-shader-layer" }, t2("shader.layerLabel")),
+        h5(
           "select",
           {
             id: "mv-shader-layer",
@@ -8665,36 +10354,36 @@ function ShaderWorkbench({
             disabled: visibleLayers.length === 0,
             onChange: (event) => onLayer(event.target.value)
           },
-          h4("option", { value: "" }, targetName !== "" ? t2("shader.layerAutoNamed", { name: targetName }) : t2("shader.layerAuto")),
-          ...visibleLayers.map((layer) => h4("option", { key: layer.id, value: layer.id }, layer.name))
+          h5("option", { value: "" }, targetName !== "" ? t2("shader.layerAutoNamed", { name: targetName }) : t2("shader.layerAuto")),
+          ...visibleLayers.map((layer) => h5("option", { key: layer.id, value: layer.id }, layer.name))
         ),
-        h4(
+        h5(
           "p",
           { className: "target-line" },
           targetName === "" ? t2("shader.targetNone") : target?.auto ? t2("shader.targetAuto", { name: targetName }) : t2("shader.targetFixed", { name: targetName })
         ),
-        h4("p", { className: "hint target-hint" }, t2("shader.targetHint"))
+        h5("p", { className: "hint target-hint" }, t2("shader.targetHint"))
       ),
-      h4(
+      h5(
         "div",
         { className: "field" },
-        h4("label", null, t2("shader.presetLabel")),
-        h4(
+        h5("label", null, t2("shader.presetLabel")),
+        h5(
           "div",
           { className: "presets primary" },
           ...SHADER_PRIMARY_PRESETS.map((preset) => presetChip(preset))
         ),
-        h4("p", { className: "hint" }, t2("shader.stackHint")),
-        h4("p", { className: "hint single-hint" }, t2("shader.singleHint"))
+        h5("p", { className: "hint" }, t2("shader.stackHint")),
+        h5("p", { className: "hint single-hint" }, t2("shader.singleHint"))
       ),
       orderList,
-      selectedPresets.includes("height-false-color") ? h4(ElevationLegend, { range: elevation.range, minimum: rangeMinimum, maximum: rangeMaximum, t: t2, busy: elevation.busy, onFit: fitRange }) : null,
-      selectedPresets.includes("water") ? h4("p", { className: "hint" }, t2(selectedPresets.includes("water-depth") ? "shader.waterMasked" : "shader.waterPurpose")) : null,
+      selectedPresets.includes("height-false-color") ? h5(ElevationLegend, { range: elevation.range, minimum: rangeMinimum, maximum: rangeMaximum, t: t2, busy: elevation.busy, onFit: fitRange }) : null,
+      selectedPresets.includes("water") ? h5("p", { className: "hint" }, t2(selectedPresets.includes("water-depth") ? "shader.waterMasked" : "shader.waterPurpose")) : null,
       params,
-      h4(
+      h5(
         "label",
         { className: "live-row" },
-        h4("input", {
+        h5("input", {
           type: "checkbox",
           checked: live,
           onChange: (event) => {
@@ -8702,13 +10391,13 @@ function ShaderWorkbench({
             if (event.target.checked) onPreview();
           }
         }),
-        h4("span", null, t2("shader.livePreview"))
+        h5("span", null, t2("shader.livePreview"))
       ),
-      h4(
+      h5(
         "div",
         { className: "row" },
-        h4("button", { type: "button", className: "mv-cta primary", disabled: visibleLayers.length === 0 || elevation.busy, onClick: runApply }, t2("shader.apply")),
-        h4(
+        h5("button", { type: "button", className: "mv-cta primary", disabled: visibleLayers.length === 0 || elevation.busy, onClick: runApply }, t2("shader.apply")),
+        h5(
           "button",
           {
             type: "button",
@@ -8721,29 +10410,29 @@ function ShaderWorkbench({
           comparing ? t2("shader.compareOn") : t2("shader.compare")
         )
       ),
-      h4(
+      h5(
         "div",
         { className: "row" },
-        h4("button", { type: "button", className: "mv-cta", onClick: runResetLayer }, t2("shader.resetLayer")),
-        h4("button", { type: "button", className: "mv-cta", disabled: active.length === 0, onClick: runResetAll }, t2("shader.resetAll"))
+        h5("button", { type: "button", className: "mv-cta", onClick: runResetLayer }, t2("shader.resetLayer")),
+        h5("button", { type: "button", className: "mv-cta", disabled: active.length === 0, onClick: runResetAll }, t2("shader.resetAll"))
       ),
-      h4(
+      h5(
         "div",
         { className: "active" },
-        h4("b", null, t2("shader.active")),
-        active.length === 0 ? h4("span", { className: "empty" }, t2("shader.activeEmpty")) : active.map(
-          (entry) => h4(
+        h5("b", null, t2("shader.active")),
+        active.length === 0 ? h5("span", { className: "empty" }, t2("shader.activeEmpty")) : active.map(
+          (entry) => h5(
             "div",
             { key: entry.layer, className: "item" },
-            h4("span", { title: entry.layer }, entry.layer),
-            h4("span", { className: "applied-tag" }, t2("shader.appliedTag")),
-            h4("em", null, presetLabel(entry.preset))
+            h5("span", { title: entry.layer }, entry.layer),
+            h5("span", { className: "applied-tag" }, t2("shader.appliedTag")),
+            h5("em", null, presetLabel(entry.preset))
           )
         )
       ),
-      visibleLayers.length === 0 ? h4("p", { className: "hint" }, t2("shader.noLayers")) : null
+      visibleLayers.length === 0 ? h5("p", { className: "hint" }, t2("shader.noLayers")) : null
     ),
-    h4(ResizeHandle, {
+    h5(ResizeHandle, {
       axis: "corner",
       edge: "corner",
       label: t2("resize.size"),
@@ -8753,602 +10442,6 @@ function ShaderWorkbench({
     })
   );
 }
-
-// src/client/ui/vector-css.js
-var VECTOR_CSS = `
-.mv-elevation-legend{padding:12px;border:1px solid var(--mv-line);border-radius:9px;background:var(--mv-glass-strong);font-size:12px;line-height:1.5}
-.mv-elevation-legend p{margin:0 0 8px;color:var(--mv-dim)}
-.mv-elevation-legend .ramp{height:10px;border-radius:4px;background:linear-gradient(90deg,#172466,#147db3 25%,#3dcc99 50%,#fcc951 75%,#f05c4d)}
-.mv-elevation-legend .ticks{display:flex;justify-content:space-between;gap:8px;margin:5px 0 9px;font-variant-numeric:tabular-nums;color:var(--mv-text);font-size:11px}
-.mv-elevation-legend .warning{color:#d48222}
-.mv-elevation-legend .mv-cta{width:100%;font-size:12px}
-.mv-vector-labels{position:absolute;inset:0;z-index:7;pointer-events:none;overflow:hidden}
-.mv-vector-label{position:absolute;box-sizing:border-box;appearance:none;pointer-events:auto;max-width:calc(100% - 16px);margin:0;padding:7px 11px;border:1px solid #cad7e3;border-radius:8px;background:#fcfdff;color:#20344c;font:500 13px/19px "Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 2px 8px #07152926,0 1px 2px #07152914;cursor:pointer;transition:background .14s ease-out,border-color .14s ease-out,box-shadow .14s ease-out}
-.mv-vector-label[hidden]{display:none}
-.mv-vector-label:disabled{pointer-events:none;cursor:default}
-.mv-vector-label[data-state="hover"],.mv-vector-label[data-state="selected"]{border-color:#5796cb;background:#edf6ff;box-shadow:0 0 0 2px #79b6e83d,0 3px 12px #07152933}
-.mv-vector-label:focus-visible{outline:2px solid #5796cb;outline-offset:2px}
-.mv-root[data-mv-scheme="dark"] .mv-vector-label{background:#17212f;color:#edf5ff;border-color:#3c4d63;box-shadow:0 2px 8px #0006}
-.mv-root[data-mv-scheme="dark"] .mv-vector-label:is([data-state="hover"],[data-state="selected"]){background:#223b53;border-color:#79b6e8}
-.mv-vector-hovering .cesium-widget canvas{cursor:pointer}
-.mv-vector-card{position:absolute;left:12px;bottom:48px;z-index:13;box-sizing:border-box;width:min(320px,calc(100% - 24px));max-height:45%;overflow:auto;padding:16px;border:1px solid var(--mv-line);border-radius:12px;background:var(--mv-glass-strong);box-shadow:var(--mv-shadow);font-size:13px;line-height:1.6;animation:mv-fade .16s ease-out}
-.mv-vector-card header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
-.mv-vector-card .eyebrow{display:block;font-size:11px;color:var(--mv-dim);margin-bottom:3px}
-.mv-vector-card h3{margin:0;font-size:15px;font-weight:600;overflow-wrap:anywhere}
-.mv-vector-card .summary{margin:12px 0;color:var(--mv-text);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.mv-vector-card dl{margin:12px 0}
-.mv-vector-card dl>div{display:grid;grid-template-columns:minmax(60px,1fr) minmax(0,2fr);gap:12px;border-top:1px solid var(--mv-line);padding:6px 0}
-.mv-vector-card dt{color:var(--mv-dim);overflow-wrap:anywhere}
-.mv-vector-card dd{margin:0;overflow-wrap:anywhere}
-.mv-vector-card footer{margin-top:12px;padding-top:10px;border-top:1px solid var(--mv-line);font-size:11px;color:var(--mv-dim)}
-.mv-capturing .mv-vector-card{visibility:hidden}
-.mv-pick{font-size:13px;line-height:1.6}
-.mv-pick td{padding:5px 8px;font-size:12px}
-.mv-analysis .stat{font-size:12.5px;line-height:1.65}
-.mv-analysis .chart text{font-size:10px;font-weight:500}
-.mv-sel-anchor .chip{font-size:12px;padding:4px 8px;border-radius:7px;border-width:1px}
-@media(prefers-reduced-motion:reduce){.mv-vector-label{transition:none}.mv-vector-card{animation:none}}
-`;
-
-// src/client/ui/vision-css.js
-var VISION_CSS = `
-.mv-vision-screen{position:absolute;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;padding:12px;background:var(--mv-scrim);box-sizing:border-box;pointer-events:auto}
-.mv-vision{box-sizing:border-box;display:flex;flex-direction:column;gap:10px;width:min(560px,100%);max-height:100%;overflow:auto;overscroll-behavior:contain;padding:16px;border-radius:14px;background:var(--mv-glass-strong);border:1px solid var(--mv-line);box-shadow:var(--mv-shadow);color:var(--mv-text);outline:none;animation:mv-fade .16s ease-out}
-.mv-vision>*{flex-shrink:0;min-width:0}
-.mv-vision header{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.mv-vision h3{margin:0;font-size:15px;line-height:1.4}
-.mv-vision p{margin:0;overflow-wrap:anywhere}
-.mv-vision-note{font-size:12px;line-height:1.6;color:var(--mv-dim)}
-.mv-vision-image{position:relative;width:100%;overflow:hidden;border-radius:8px;background:#0b111a}
-.mv-vision-image img,.mv-vision-image svg{position:absolute;inset:0;width:100%;height:100%;display:block}
-.mv-vision-image polygon{fill:#39b7ff30;stroke:#70d8ff;stroke-width:3;stroke-linejoin:round;filter:drop-shadow(0 1px 2px #000)}
-.mv-vision-image circle{fill:#fff;stroke:#092638;stroke-width:2}
-.mv-vision-status{font-size:13px;line-height:1.5}
-.mv-vision-error{font-size:13px;line-height:1.5;color:light-dark(#a52f37,#ffadb4)}
-.mv-vision-actions{display:flex;flex-wrap:wrap;gap:8px}
-.mv-vision-actions .mv-cta{flex:1 1 120px;min-height:38px;font-size:12px}
-.mv-root:has(.mv-vision-screen) :is(.mv-top,.mv-right,.mv-shader,.mv-tour,.mv-scene-details){visibility:hidden;pointer-events:none}
-.mv-root.mv-capturing .mv-vision-screen{visibility:hidden!important}
-`;
-
-// src/client/ui/selection-question-css.js
-var SELECTION_QUESTION_CSS = `
-.mv-selection-question{box-sizing:border-box;min-width:0;margin:2px 0 4px;padding:12px;border:1px solid color-mix(in srgb,var(--mv-accent) 35%,var(--mv-line));border-radius:12px;background:var(--mv-glass-strong);box-shadow:0 3px 12px #00000008}
-.mv-question-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.mv-question-head strong{font-size:13px;font-weight:600;line-height:1.5;overflow-wrap:anywhere}
-.mv-selection-question .mv-question-note{margin:6px 0 10px;font-size:12px;line-height:1.6;color:var(--mv-dim);overflow-wrap:anywhere}
-.mv-question-preview{display:block;width:100%;height:auto;max-height:160px;object-fit:contain;background:#0b1320;border-radius:7px;margin-bottom:10px}
-.mv-question-label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--mv-text)}
-.mv-question-label textarea{box-sizing:border-box;display:block;width:100%;min-width:0;min-height:86px;resize:vertical;max-height:220px;padding:10px;border:1px solid var(--mv-line);border-radius:8px;background:var(--mv-input);color:var(--mv-text);font:inherit;line-height:1.6;outline-offset:2px}
-.mv-question-label textarea:focus-visible{outline:2px solid var(--mv-accent)}
-.mv-question-prompts{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
-.mv-question-prompts button{appearance:none;min-height:30px;padding:4px 8px;border:1px solid var(--mv-line);border-radius:6px;background:var(--mv-lift);color:var(--mv-text);font:inherit;font-size:11px;cursor:pointer}
-.mv-question-prompts button:hover{border-color:var(--mv-accent)}
-.mv-question-prompts button:focus-visible{outline:2px solid var(--mv-accent);outline-offset:2px}
-.mv-question-image{display:flex;align-items:flex-start;gap:7px;margin:10px 0;font-size:11px;line-height:1.6;color:var(--mv-dim);overflow-wrap:anywhere;cursor:pointer}
-.mv-question-image input{flex:none;margin:3px 0 0;accent-color:var(--mv-accent)}
-.mv-question-actions{display:flex;flex-wrap:wrap;gap:6px}
-.mv-question-actions .mv-cta{flex:1 1 100px;white-space:normal}
-.mv-selection-question .mv-question-status,.mv-selection-question .mv-question-error{margin:10px 0 0;font-size:12px;line-height:1.6;overflow-wrap:anywhere;color:var(--mv-dim)}
-.mv-selection-question .mv-question-error{color:var(--dsw-alias-state-error-primary,#c43b3b)}
-.mv-root:is([data-mv-scheme="dark"],[data-mv-theme="dark"]) .mv-question-error{color:var(--dsw-alias-state-error-primary,#ffa69c)}
-.mv-selection-question button:disabled{opacity:.5;cursor:default}
-@media(pointer:coarse){.mv-question-prompts button,.mv-question-image{min-height:44px}.mv-question-label textarea{font-size:16px}}
-`;
-
-// src/client/ui/css.js
-var CSS = `
-.mv-root{position:relative;flex:1 1 0;min-height:0;overflow:hidden;background:var(--mv-bg);color:var(--mv-text);font:12px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;--mv-bg:var(--dsw-alias-bg-base,#fff);--mv-text:var(--dsw-alias-label-primary,#0f1115);--mv-dim:var(--dsw-alias-label-secondary,#5b6068);--mv-line:var(--dsw-alias-border-l2,#0000001a);--mv-accent:var(--dsw-alias-state-business-primary,#4176e6);--mv-profile-line:#1d4ed8;--mv-profile-design:#c2610a;--mv-lift:var(--dsw-alias-interactive-bg-hover,#2631480f);--mv-glass:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#fff) 88%,transparent);--mv-glass-strong:var(--dsw-alias-bg-layer-1,#fff);--mv-input:var(--dsw-alias-interactive-bg-hover,#2631480f);--mv-shadow:0 8px 28px rgba(15,23,42,.18);--mv-attrib:rgba(255,255,255,.62);--mv-attrib-shadow:0 1px 2px rgba(0,0,0,.6);--mv-overlay:transparent;--mv-scrim:rgba(24,34,50,.28)}
-.mv-root[data-mv-scheme="dark"]{--mv-attrib:rgba(255,255,255,.62);--mv-attrib-shadow:0 1px 2px rgba(0,0,0,.6);--mv-overlay:transparent;--mv-scrim:rgba(3,7,13,.62);color-scheme:dark}
-.mv-root[data-mv-scheme="light"]{color-scheme:light}
-.mv-root[data-mv-theme="dark"]{--mv-bg:#151517;--mv-text:#ebeef2;--mv-dim:#adb2b8;--mv-line:#ffffff1f;--mv-accent:#7aaaff;--mv-profile-line:#8ab4ff;--mv-profile-design:#f0a04b;--mv-lift:#ffffff14;--mv-glass:rgba(21,21,23,.82);--mv-glass-strong:#232324;--mv-input:#ffffff14;--mv-shadow:0 8px 28px rgba(0,0,0,.34);color-scheme:dark}
-.mv-root[data-mv-theme="light"]{--mv-bg:#fff;--mv-text:#0f1115;--mv-dim:#5b6068;--mv-line:#0000001a;--mv-accent:#4176e6;--mv-profile-line:#1d4ed8;--mv-profile-design:#c2610a;--mv-lift:#2631480f;--mv-glass:rgba(255,255,255,.86);--mv-glass-strong:#fff;--mv-input:#2631480f;--mv-shadow:0 8px 28px rgba(15,23,42,.16);color-scheme:light}
-/* DOM fullscreen: the panel root owns the whole screen, so the flex sizing of
-   the slot no longer applies and the floating chrome uses the viewport. */
-.mv-root:fullscreen{position:fixed;inset:0;width:100vw;height:100vh;max-width:none;max-height:none;border-radius:0}
-.mv-globe{position:absolute;inset:0;background:#05080f}
-.mv-globe .cesium-viewer,.mv-globe .cesium-widget,.mv-globe .cesium-widget canvas{width:100%;height:100%}
-.mv-attr{position:absolute;right:10px;bottom:18px;z-index:6;font-size:10px;line-height:1.4;color:var(--mv-attrib);pointer-events:none;text-shadow:var(--mv-attrib-shadow)}
-.mv-credits{position:absolute;right:10px;bottom:2px;max-width:46%;z-index:6;font-size:10px;color:var(--mv-attrib);text-align:right;line-height:1.4;text-shadow:var(--mv-attrib-shadow)}
-.mv-compass{position:absolute;right:12px;bottom:42px;z-index:12;appearance:none;display:flex;align-items:center;justify-content:center;width:58px;height:58px;padding:0;border-radius:50%;border:1px solid var(--mv-line);background:color-mix(in srgb,var(--mv-bg) 72%,transparent);color:var(--mv-text);cursor:pointer;pointer-events:auto;box-shadow:0 4px 16px rgba(15,23,42,.18);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
-.mv-compass svg{display:block;width:100%;height:100%}
-.mv-compass-rose{transform-origin:28px 28px;transition:transform .08s linear}
-.mv-compass:hover{border-color:var(--mv-accent)}
-.mv-compass:focus-visible{outline:2px solid var(--mv-accent);outline-offset:2px}
-@media (max-width:420px){.mv-compass{width:50px;height:50px;right:8px;bottom:36px}}
-.mv-glass{background:var(--mv-glass);border:.5px solid var(--mv-line);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);box-shadow:var(--mv-shadow)}
-.mv-top{position:absolute;top:10px;left:10px;right:10px;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;z-index:10;pointer-events:none}
-.mv-brand{display:flex;align-items:center;gap:8px;padding:7px 12px;border-radius:11px;pointer-events:auto}
-.mv-brand b{font-size:13px;font-weight:600;letter-spacing:.01em}
-.mv-brand span{font-size:11px;color:var(--mv-dim)}
-.mv-brand b,.mv-brand span{white-space:nowrap}
-.mv-actions{display:flex;align-items:center;gap:2px;padding:4px;border-radius:11px;pointer-events:auto;flex-wrap:wrap;justify-content:flex-end}
-.mv-btn{appearance:none;border:0;background:transparent;color:var(--mv-dim);font:inherit;font-size:12px;line-height:1;padding:7px 9px;border-radius:7px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
-.mv-btn:hover{background:color-mix(in srgb,var(--mv-lift) 72%,transparent);color:var(--mv-text)}
-.mv-btn.on{background:color-mix(in srgb,var(--mv-accent) 26%,transparent);color:var(--mv-text)}
-.mv-btn.icon{padding:7px 8px;flex:none}
-.mv-btn:focus-visible{outline:2px solid var(--mv-accent);outline-offset:1px}
-.mv-sep{width:1px;height:17px;background:var(--mv-line);margin:0 3px}
-.mv-menu{position:relative;display:inline-flex}
-.mv-menu-panel{position:absolute;top:calc(100% + 6px);right:0;min-width:206px;padding:4px;border-radius:11px;z-index:20;display:flex;flex-direction:column;gap:1px}
-.mv-menu-item{appearance:none;border:0;background:transparent;color:var(--mv-text);font:inherit;font-size:12px;text-align:left;padding:8px 10px;border-radius:7px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;white-space:nowrap}
-.mv-menu-item:hover{background:color-mix(in srgb,var(--mv-lift) 80%,transparent)}
-.mv-menu-item.on{color:var(--mv-accent)}
-.mv-menu-item .check{font-size:11px}
-.mv-menu-label{padding:4px 10px 2px;font-size:10.5px;line-height:1.4;letter-spacing:.04em;color:var(--mv-dim);white-space:nowrap}
-.mv-menu-item .ellipsis{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mv-urlbar{position:absolute;top:58px;left:0;right:0;margin:0 auto;display:flex;gap:6px;padding:6px;border-radius:11px;z-index:12;width:min(640px,82%)}
-.mv-urlbar input{flex:1;min-width:0;background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:7px;padding:7px 9px;font:inherit;font-size:12px;outline:none}
-.mv-urlbar input:focus{border-color:var(--mv-accent)}
-.mv-urlbar button{appearance:none;border:.5px solid var(--mv-line);background:var(--mv-lift);color:var(--mv-text);font:inherit;font-size:12px;padding:7px 13px;border-radius:7px;cursor:pointer}
-.mv-urlbar button:hover{border-color:var(--mv-accent)}
-/* Right-hand floating column: the analysis card (Agent result) and the layer
-   card share one stack so a new analysis never overlaps the layers list. */
-.mv-right{position:absolute;top:60px;right:10px;width:min(300px,calc(100% - 20px));max-height:calc(100% - 150px);display:flex;flex-direction:column;gap:10px;z-index:9;pointer-events:none;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}
-.mv-right>*{pointer-events:auto;box-sizing:border-box;max-width:100%}
-.mv-card{background:var(--mv-glass);border:.5px solid var(--mv-line);box-shadow:var(--mv-shadow);border-radius:13px}
-/* Workbench resize grips: thin transparent edges, visible only on hover/focus. */
-.mv-resize-handle{position:absolute;z-index:40;touch-action:none;background:transparent;pointer-events:auto}
-.mv-resize-width{top:0;bottom:0;width:8px;cursor:ew-resize}
-.mv-resize-left{left:0}
-.mv-resize-right{right:0}
-.mv-resize-height{left:0;right:0;height:8px;cursor:ns-resize}
-.mv-resize-bottom{bottom:0}
-.mv-resize-corner{right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize}
-.mv-resize-handle:hover,.mv-resize-handle:focus-visible{background:color-mix(in srgb,var(--mv-accent) 28%,transparent);outline:none}
-.mv-resize-handle:focus-visible{box-shadow:inset 0 0 0 1px var(--mv-accent)}
-.mv-tools,.mv-layers,.mv-analysis{position:relative}
-.mv-layers{width:100%;min-height:0;flex:1 1 auto;display:flex;flex-direction:column;border-radius:13px;overflow:hidden}
-/* Tools card: functions (measure / analysis / sun / effects / views) live here,
-   never in the layer card. It caps its height so the layer list keeps room. */
-.mv-tools{width:100%;flex:0 1 auto;min-height:0;max-height:min(52%,400px);display:flex;flex-direction:column;border-radius:13px;overflow:hidden}
-.mv-tools>header{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;font-size:13px;font-weight:600;color:var(--mv-text);border-bottom:.5px solid var(--mv-line);flex-shrink:0}
-.mv-tools .mv-tool-list{overflow:auto;padding:4px 10px 10px;min-height:0;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-gutter:stable}
-.mv-tool-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin:3px 0 6px}
-.mv-tool-grid .mv-cta{padding:6px 8px;font-size:11px}
-/* Box-selection readout inside the Tools card (canvas gesture → area/GeoJSON). */
-.mv-selection{display:flex;flex-direction:column;gap:5px;margin-top:5px}
-.mv-selection .stat{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:11px;color:var(--mv-dim)}
-.mv-selection .stat b{color:var(--mv-text);font-weight:600;font-variant-numeric:tabular-nums}
-.mv-selection-actions{display:flex;gap:5px;flex-wrap:wrap}
-.mv-selection-actions .mv-cta{flex:1;min-width:0;padding:6px 8px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mv-analysis{flex:0 1 auto;min-height:0;max-height:min(72%,460px);width:100%;max-width:100%;display:flex;flex-direction:column;overflow:hidden}
-/* The chart is the first body child now; a docked (narrow) panel still gets the
-   taller cap so the profile thumbnail is never squeezed to zero. */
-.mv-root.mv-docked .mv-analysis{max-height:min(72%,460px)}
-.mv-analysis>header{display:flex;align-items:center;gap:2px;padding:7px 7px 7px 11px;border-bottom:.5px solid var(--mv-line)}
-.mv-analysis>header .title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600}
-.mv-analysis .body{padding:8px 11px 10px;overflow:auto;display:flex;flex-direction:column;gap:5px;min-height:0}
-.mv-analysis .layer{color:var(--mv-dim);font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mv-analysis .stat{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-size:11.5px;line-height:1.5}
-.mv-analysis .stat span{flex:none;color:var(--mv-dim)}
-.mv-analysis .stat b{text-align:right;font-weight:600;font-variant-numeric:tabular-nums;word-break:break-word}
-.mv-analysis .chart{width:100%;height:auto;display:block;margin-top:0;border:.5px solid var(--mv-line);border-radius:8px;background:color-mix(in srgb,var(--mv-bg) 45%,transparent)}
-.mv-analysis .chart text{fill:var(--mv-dim);font-size:8px}
-.mv-analysis .hint{margin:2px 0 0;color:var(--mv-dim);font-size:10px;line-height:1.5}
-.mv-analysis .warnings{margin:0;color:var(--mv-dim);font-size:10px;line-height:1.45;word-break:break-word}
-.mv-analysis .profile-tools{display:flex;flex-direction:column;gap:6px;border-top:.5px solid var(--mv-line);padding-top:7px;margin-top:3px}
-.mv-analysis .profile-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.mv-analysis .profile-row select,.mv-analysis .profile-row input{background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:6px;padding:4px 6px;font:inherit;font-size:11px;min-width:0}
-.mv-analysis .profile-width{display:inline-flex;align-items:center;gap:4px;color:var(--mv-dim);font-size:10.5px}
-.mv-analysis .profile-width input{width:52px}
-.mv-analysis .profile-row .mv-cta{flex:1;padding:5px 6px;font-size:10.5px;white-space:nowrap}
-.mv-analysis .profile-note{margin:0;color:var(--mv-dim);font-size:9.5px;line-height:1.45}
-.mv-analysis .profile-chart-thumb{appearance:none;display:flex;flex-direction:column;gap:2px;width:100%;padding:0;border:0;background:transparent;text-align:right;cursor:zoom-in;flex:none}
-.mv-analysis .profile-chart-hint{font-size:9.5px;color:var(--mv-dim)}
-.mv-chart-modal{position:fixed;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(10,18,30,.55)}
-.mv-chart-dialog{width:min(980px,94vw);max-height:90vh;display:flex;flex-direction:column;border-radius:14px;overflow:hidden;background:var(--mv-glass-strong);border:.5px solid var(--mv-line);box-shadow:var(--mv-shadow)}
-.mv-chart-dialog>header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:.5px solid var(--mv-line);font-size:13px;font-weight:600}
-.mv-chart-body{padding:12px;overflow:auto;background:#fff}
-.mv-chart-body img{display:block;width:100%;height:auto}
-.mv-chart-actions{display:flex;align-items:center;gap:8px;padding:10px 14px;border-top:.5px solid var(--mv-line);flex-wrap:wrap}
-.mv-chart-note{margin-left:auto;font-size:9.5px;color:var(--mv-dim)}
-.mv-layer-tabs{display:flex;gap:2px;padding:6px 8px 4px;border-bottom:.5px solid var(--mv-line)}
-.mv-layer-tab{appearance:none;border:0;background:transparent;color:var(--mv-dim);font:inherit;font-size:11.5px;font-weight:600;padding:6px 10px;border-radius:7px;cursor:pointer;flex:1;white-space:nowrap}
-.mv-layer-tab.on{background:color-mix(in srgb,var(--mv-accent) 16%,transparent);color:var(--mv-text)}
-.mv-layer-tab:focus-visible{outline:2px solid var(--mv-accent);outline-offset:1px}
-.mv-layer-list[hidden]{display:none}
-.mv-sun{margin:8px 4px 4px;padding:8px;border:.5px solid var(--mv-line);border-radius:9px;background:color-mix(in srgb,var(--mv-bg) 40%,transparent);display:flex;flex-direction:column;gap:6px}
-.mv-sun-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px}
-.mv-sun-toggle{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;color:var(--mv-dim);cursor:pointer}
-.mv-sun-row{display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--mv-dim)}
-.mv-sun-row input[type=date]{background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:6px;padding:3px 5px;font:inherit;font-size:10.5px;min-width:0}
-.mv-sun-row select{background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:6px;padding:3px 5px;font:inherit;font-size:10.5px;min-width:0;flex:1}
-.mv-sun-clock{margin-left:auto;font-variant-numeric:tabular-nums}
-.mv-sun-range{width:100%}
-.mv-sun-readout{display:flex;gap:10px;font-size:10.5px;color:var(--mv-dim);font-variant-numeric:tabular-nums}
-.mv-sun-check{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;color:var(--mv-dim);cursor:pointer}
-.mv-sun-note{margin:0;font-size:9.5px;line-height:1.45;color:var(--mv-dim)}
-.mv-sun-zone{font-size:10px;color:var(--mv-dim);font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mv-sun-note.mv-sun-night{color:color-mix(in srgb,var(--mv-dim) 70%,var(--mv-accent) 30%)}
-.mv-sun-note.mv-sun-alert{color:var(--mv-accent)}
-/* Shader workbench (B3): one compact card on the left, never wider than 320px. */
-.mv-shader{position:absolute;top:60px;left:10px;width:min(340px,calc(100% - 20px));max-height:calc(100% - 150px);z-index:14;display:flex;flex-direction:column;overflow:hidden;border-radius:14px;--shader-mint:#3ddc97;background:color-mix(in srgb,var(--mv-glass-strong) 94%,#0a0f15 6%);backdrop-filter:blur(14px) saturate(1.08);-webkit-backdrop-filter:blur(14px) saturate(1.08);border:.5px solid color-mix(in srgb,var(--mv-line) 65%,transparent);box-shadow:0 24px 64px rgba(2,8,20,.35)}.mv-shader>header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:.5px solid var(--mv-line);background:linear-gradient(180deg,color-mix(in srgb,var(--shader-mint) 7%,transparent),transparent)}
-.mv-shader>header .title{flex:none;font-size:13px;font-weight:650;letter-spacing:.01em}
-.mv-shader>header .subtitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--mv-dim)}
-.mv-shader .body{padding:12px 13px 14px;overflow:auto;display:flex;flex-direction:column;gap:11px;min-height:0}
-.mv-shader .field{display:flex;flex-direction:column;gap:5px;min-width:0}
-.mv-shader .field label{font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:color-mix(in srgb,var(--mv-dim) 88%,var(--mv-text))}
-.mv-shader .field select,.mv-shader .field input{background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:8px;padding:7px 9px;font:inherit;font-size:12.5px;outline:none;min-width:0}
-.mv-shader .field select:focus,.mv-shader .field input:focus{border-color:var(--shader-mint);box-shadow:0 0 0 2px color-mix(in srgb,var(--shader-mint) 18%,transparent)}
-.mv-shader .target-line{margin:0;font-size:11px;line-height:1.45;color:var(--mv-dim)}
-.mv-shader .params{display:grid;grid-template-columns:1fr;gap:9px}
-.mv-shader .param{display:flex;flex-direction:column;gap:4px}
-.mv-shader .param-head label{font-size:11px;color:var(--mv-dim)}
-.mv-shader .param-controls{display:grid;grid-template-columns:1fr 62px;gap:7px;align-items:center}
-.mv-shader .param .slider{appearance:none;-webkit-appearance:none;width:100%;height:4px;border-radius:3px;background:linear-gradient(90deg,color-mix(in srgb,var(--shader-mint) 55%,transparent),color-mix(in srgb,var(--shader-mint) 18%,transparent));outline:none;margin:0}
-.mv-shader .param .slider::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:13px;height:13px;border-radius:50%;background:var(--shader-mint);border:2px solid #0b1512;box-shadow:0 1px 4px rgba(0,0,0,.35);cursor:pointer}
-.mv-shader .param .slider::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:var(--shader-mint);border:2px solid #0b1512;cursor:pointer}
-.mv-shader .param .number{padding:5px 6px;text-align:right;font-size:11.5px}
-.mv-shader .presets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:1fr;gap:8px}
-.mv-shader .preset{position:relative;display:flex;flex-direction:column;gap:5px;appearance:none;border:.5px solid var(--mv-line);background:color-mix(in srgb,var(--mv-input) 82%,transparent);color:var(--mv-dim);font:inherit;font-size:11px;padding:5px;border-radius:9px;cursor:pointer;text-align:left;min-width:0}
-.mv-shader .preset .thumb{display:block;height:48px;flex-shrink:0;border-radius:6px;overflow:hidden;background:#0a1018;border:.5px solid color-mix(in srgb,var(--mv-line) 60%,transparent)}
-.mv-shader .preset .thumb-svg{display:block;width:100%;height:100%}
-.mv-shader .preset .preset-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:1.5;color:var(--mv-dim)}
-.mv-shader .preset:hover{border-color:color-mix(in srgb,var(--shader-mint) 40%,var(--mv-line));color:var(--mv-text)}
-.mv-shader .preset.on{border-color:var(--shader-mint);background:color-mix(in srgb,var(--shader-mint) 12%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--shader-mint) 55%,transparent),0 6px 18px rgba(0,0,0,.25);color:var(--mv-text)}
-.mv-shader .preset.on .preset-name{color:var(--mv-text);font-weight:600}
-.mv-shader .order-badge{position:absolute;top:6px;right:6px;min-width:16px;height:16px;padding:0 3px;border-radius:5px;background:var(--shader-mint);color:#04241a;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 1px 3px rgba(0,0,0,.3)}
-.mv-shader .order{display:flex;flex-direction:column;gap:3px;border:.5px dashed color-mix(in srgb,var(--mv-line) 70%,transparent);border-radius:9px;padding:6px 7px}
-.mv-shader .order-item{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--mv-text)}
-.mv-shader .order-item .index{width:15px;height:15px;border-radius:4px;background:color-mix(in srgb,var(--shader-mint) 22%,transparent);color:var(--shader-mint);font-size:10px;display:flex;align-items:center;justify-content:center;flex:none}
-.mv-shader .order-item .order-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mv-shader .order-item .mv-icon-btn{width:22px;height:22px;font-size:12px}
-.mv-shader .order-item .mv-icon-btn:disabled{opacity:.3;cursor:default}
-.mv-shader .live-row{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--mv-dim);cursor:pointer;user-select:none}
-.mv-shader .live-row input{accent-color:var(--shader-mint);width:14px;height:14px;margin:0}
-.mv-shader .row{display:flex;gap:7px}
-.mv-shader .row .mv-cta{flex:1;min-width:0;padding:7px 8px;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mv-shader .row .mv-cta.on{border-color:var(--shader-mint);color:var(--shader-mint);background:color-mix(in srgb,var(--shader-mint) 12%,transparent)}
-.mv-shader .row .mv-cta:disabled{opacity:.45;cursor:not-allowed}
-.mv-shader .active{display:flex;flex-direction:column;gap:5px;border-top:.5px solid var(--mv-line);padding-top:9px}
-.mv-shader .active b{font-size:10px;letter-spacing:.06em;color:var(--mv-dim);font-weight:600;text-transform:uppercase}
-.mv-shader .active .item{display:flex;align-items:baseline;gap:6px;font-size:11px;line-height:1.4;min-width:0}
-.mv-shader .active .item span:first-child{min-width:0;max-width:42%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mv-text)}
-.mv-shader .applied-tag{flex:none;font-size:9px;letter-spacing:.04em;color:#04241a;background:color-mix(in srgb,var(--shader-mint) 80%,transparent);border-radius:4px;padding:1px 4px}
-.mv-shader .active .item em{flex:1;min-width:0;font-style:normal;color:var(--mv-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
-.mv-shader .empty{color:var(--mv-dim);font-size:11px}
-.mv-shader .hint{margin:0;color:var(--mv-dim);font-size:10.5px;line-height:1.5}
-.mv-layers>header{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;font-size:13px;font-weight:600;letter-spacing:0;color:var(--mv-text);border-bottom:.5px solid var(--mv-line)}
-.mv-layers>header .mv-icon-btn{width:26px;height:26px;font-size:13px}
-.mv-layer-list{overflow:auto;padding:4px 10px 12px;min-height:0;overscroll-behavior:contain;scrollbar-width:thin}
-.mv-layer{display:flex;align-items:center;gap:2px;padding:5px 6px;border-radius:8px}
-.mv-layer:hover{background:color-mix(in srgb,var(--mv-lift) 64%,transparent)}
-.mv-layer .mv-warn{flex:none;color:#f0b84b;font-size:12px;line-height:1;cursor:help;padding:0 2px}
-.mv-layer .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;cursor:pointer}
-.mv-layer.off .name{color:var(--mv-dim);text-decoration:line-through}
-.mv-layer.has-shader{cursor:pointer;border-left:2px solid color-mix(in srgb,#3ddc97 70%,transparent);box-sizing:border-box}
-.mv-layer.has-shader:hover{background:color-mix(in srgb,#3ddc97 8%,transparent)}
-.mv-layer.has-shader .name{cursor:default}
-.mv-layer .mv-shader-edit{color:#3ddc97}
-.mv-layer .mv-shader-edit:hover{background:color-mix(in srgb,#3ddc97 18%,transparent);color:#7ff0c4}
-.mv-icon-btn{appearance:none;border:0;background:transparent;color:var(--mv-dim);width:26px;height:26px;border-radius:7px;cursor:pointer;font:inherit;font-size:14px;line-height:1;display:inline-flex;align-items:center;justify-content:center;flex:none}
-.mv-layer{gap:3px;padding:5px 7px}
-.mv-layer .mv-icon-btn{font-size:15px}
-/* Layer panel v1.6: four groups (L1 terrain / L2 basemap / L3 raster / L4 vector)
-   plus the 3D Tiles list. */
-.mv-group{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:13px 4px 5px;margin-top:3px;border-top:.5px solid var(--mv-line)}
-.mv-group:first-child{border-top:0;margin-top:0;padding-top:9px}
-.mv-group-title{min-width:0;font-size:11px;line-height:1.4;font-weight:600;letter-spacing:0;color:var(--mv-dim)}
-.mv-layers .mv-layer{min-height:30px;box-sizing:border-box;padding:5px 8px}
-.mv-layers .mv-layer .name{font-size:12px;line-height:1.45;font-weight:400}
-.mv-choice{appearance:none;width:100%;text-align:left;border:1px solid transparent;background:transparent;color:var(--mv-text);font:inherit;cursor:pointer}
-.mv-choice .tick{color:var(--mv-accent);font-size:12px;font-weight:600;flex:none}
-.mv-choice.on{background:color-mix(in srgb,var(--mv-accent) 10%,transparent);border-color:color-mix(in srgb,var(--mv-accent) 18%,transparent)}
-.mv-choice.on .name{font-weight:600}
-.mv-choice:focus-visible,.mv-layers .mv-cta:focus-visible,.mv-layers .mv-icon-btn:focus-visible{outline:2px solid var(--mv-accent);outline-offset:1px}
-.mv-group .mv-cta{flex:none;font-size:11px;padding:5px 8px}
-.mv-opacity{width:64px;flex:none;accent-color:var(--mv-accent)}
-.mv-overlay-row{gap:2px}
-.mv-none{padding:6px 8px 8px;font-size:11px;line-height:1.5;color:var(--mv-dim)}
-.mv-terrain-error{display:flex;align-items:flex-start;gap:6px;margin:2px 6px 6px;padding:7px 9px;border-radius:8px;background:color-mix(in srgb,#f0b84b 14%,transparent);border:.5px solid color-mix(in srgb,#f0b84b 38%,transparent);color:color-mix(in srgb,#f0b84b 65%,var(--mv-text))}
-.mv-terrain-error span{flex:1;min-width:0}
-.mv-terrain-error .mv-icon-btn{width:22px;height:22px;font-size:13px;flex:none}
-.mv-overlay-form{border:.5px solid var(--mv-line);border-radius:8px;padding:8px;margin:2px 4px 6px;display:flex;flex-direction:column;gap:6px;background:color-mix(in srgb,var(--mv-lift) 40%,transparent)}
-.mv-overlay-form .mv-field{display:flex;flex-direction:column;gap:3px}
-.mv-overlay-form .mv-field label{font-size:10px;color:var(--mv-dim)}
-.mv-overlay-form input,.mv-overlay-form select{background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:6px;padding:5px 7px;font:inherit;font-size:11px;min-width:0}
-.mv-icon-btn:hover{background:color-mix(in srgb,var(--mv-lift) 82%,transparent);color:var(--mv-text)}
-.mv-icon-btn.on{color:var(--mv-accent)}
-.mv-hud{position:absolute;left:10px;bottom:10px;z-index:9;padding:8px 11px;border-radius:11px;display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--mv-dim);max-width:min(640px,calc(100% - 20px));white-space:nowrap;pointer-events:none}
-.mv-hud .row{display:flex;gap:10px;flex-wrap:nowrap;align-items:baseline;min-width:0;overflow:hidden}
-.mv-hud .row>span{flex:none;white-space:nowrap}
-.mv-hud b{color:var(--mv-text);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
-.mv-pick{position:absolute;right:10px;bottom:10px;width:322px;max-height:44%;display:flex;flex-direction:column;z-index:13;border-radius:12px;overflow:hidden}
-.mv-pick>header{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;font-size:11px;color:var(--mv-dim);border-bottom:.5px solid var(--mv-line)}
-.mv-pick table{width:100%;border-collapse:collapse;font-size:11px;overflow:auto;display:block}
-.mv-pick td{padding:3px 9px;vertical-align:top;border-top:.5px solid var(--mv-line);word-break:break-all}
-.mv-pick td:first-child{color:var(--mv-dim);width:38%}
-.mv-measure{position:absolute;left:0;right:0;margin:0 auto;width:max-content;bottom:16px;z-index:11;padding:7px 14px;border-radius:999px;font-size:12px;font-weight:500;line-height:1.35;color:var(--mv-text);white-space:nowrap;pointer-events:none;display:flex;align-items:center;gap:10px;font-variant-numeric:tabular-nums;background:color-mix(in srgb,var(--mv-glass-strong) 94%,transparent);border:.5px solid color-mix(in srgb,var(--mv-line) 80%,transparent);box-shadow:0 6px 18px rgba(0,0,0,.22);backdrop-filter:none;-webkit-backdrop-filter:none}
-.mv-measure-end{pointer-events:auto;appearance:none;border:.5px solid var(--mv-line);background:var(--mv-lift);color:var(--mv-text);font:inherit;font-size:11px;padding:3px 10px;border-radius:999px;cursor:pointer}
-.mv-measure-end:hover{border-color:var(--mv-accent);background:color-mix(in srgb,var(--mv-accent) 20%,transparent)}
-.mv-toast{position:absolute;left:0;right:0;margin:0 auto;width:max-content;bottom:64px;z-index:40;background:var(--mv-glass-strong);border:.5px solid var(--mv-line);color:var(--mv-text);padding:8px 14px;border-radius:9px;font-size:12px;max-width:72%;word-break:break-all;box-shadow:var(--mv-shadow)}
-.mv-overlay{position:absolute;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--mv-overlay);pointer-events:none}
-.mv-overlay.dim{background:var(--mv-scrim)}
-.mv-empty{position:relative;display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;max-width:470px;pointer-events:auto;padding:24px 28px;border-radius:16px;background:var(--mv-glass-strong);border:.5px solid var(--mv-line);box-shadow:0 24px 64px var(--mv-shadow)}
-.mv-empty .mv-empty-close{position:absolute;top:8px;right:8px;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:none;border-radius:7px;background:transparent;color:var(--mv-dim);font-size:14px;line-height:1;cursor:pointer;transition:background .12s,color .12s}
-.mv-empty .mv-empty-close:hover{background:color-mix(in srgb,var(--mv-lift) 80%,transparent);color:var(--mv-text)}
-.mv-empty .mv-empty-close:focus-visible{outline:2px solid var(--mv-accent);outline-offset:1px}
-.mv-empty h2{margin:0;font-size:17px;font-weight:600;letter-spacing:.01em;color:var(--mv-text)}
-.mv-empty p{margin:0;color:var(--mv-dim);font-size:12px;line-height:1.75}
-.mv-empty .buttons{display:flex;gap:8px;margin-top:2px}
-.mv-cta{appearance:none;border:.5px solid var(--mv-line);background:var(--mv-lift);color:var(--mv-text);font:inherit;font-size:12px;padding:8px 16px;border-radius:9px;cursor:pointer;transition:background .15s ease,border-color .15s ease}
-.mv-cta.primary{background:color-mix(in srgb,var(--mv-accent) 20%,transparent);border-color:color-mix(in srgb,var(--mv-accent) 45%,transparent)}
-.mv-cta:hover{border-color:var(--mv-accent);background:color-mix(in srgb,var(--mv-accent) 26%,transparent)}
-.mv-cta:focus-visible{outline:2px solid var(--mv-accent);outline-offset:1px}
-.mv-cta:disabled{opacity:.45;cursor:not-allowed}
-.mv-spinner{width:24px;height:24px;border-radius:50%;border:2px solid rgba(120,160,255,.22);border-top-color:var(--mv-accent);animation:mv-spin .9s linear infinite}
-@keyframes mv-spin{to{transform:rotate(360deg)}}
-.mv-overlay.dim:has(>.mv-empty>.mv-spinner){background:color-mix(in srgb,var(--mv-scrim) 42%,transparent)}
-.mv-overlay.dim>.mv-empty:has(>.mv-spinner){box-sizing:border-box;width:min(290px,100%);padding:30px 24px 26px;gap:22px;border-radius:22px;background:color-mix(in srgb,var(--mv-glass-strong) 94%,transparent);border-color:color-mix(in srgb,#8bb6dc 20%,transparent);box-shadow:0 12px 40px rgba(62,103,143,.1);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
-.mv-overlay.dim>.mv-empty:has(>.mv-spinner) p{font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:12px;font-weight:500;line-height:1.6;letter-spacing:.02em;color:var(--mv-dim)}
-.mv-overlay.dim>.mv-empty>.mv-spinner{position:relative;box-sizing:border-box;flex:0 0 80px;width:80px!important;height:80px!important;min-width:80px;min-height:80px;max-width:80px;max-height:80px;aspect-ratio:1;overflow:hidden;isolation:isolate;border:0;border-radius:50%!important;corner-shape:round!important;clip-path:circle(50%);background:#e2f2fd;box-shadow:none;animation:none}
-.mv-overlay.dim>.mv-empty>.mv-spinner::before,.mv-overlay.dim>.mv-empty>.mv-spinner::after{content:none}
-.mv-loading-globe{display:block;width:80px!important;height:80px!important;border:0;border-radius:50%!important;corner-shape:round!important;clip-path:circle(50%)}
-.mv-modal{position:absolute;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;background:var(--mv-scrim);padding:20px}
-.mv-dialog{width:min(740px,94%);max-height:86%;display:flex;flex-direction:column;border-radius:14px;overflow:hidden;background:var(--mv-glass-strong);border:.5px solid var(--mv-line);box-shadow:0 24px 64px var(--mv-shadow)}
-.mv-dialog>header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;border-bottom:.5px solid var(--mv-line);font-size:13px;font-weight:600}
-.mv-tabs{display:flex;gap:4px;padding:8px 12px 0;border-bottom:.5px solid var(--mv-line)}
-.mv-tab{appearance:none;border:0;background:transparent;color:var(--mv-dim);font:inherit;font-size:12px;padding:8px 12px;border-radius:8px 8px 0 0;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
-.mv-tab:hover{color:var(--mv-text)}
-.mv-tab.on{color:var(--mv-text);border-bottom-color:var(--mv-accent)}
-.mv-tab:focus-visible{outline:2px solid var(--mv-accent);outline-offset:1px}
-.mv-dialog .body{padding:12px 14px;overflow:auto;display:flex;flex-direction:column;gap:8px}
-.mv-note{margin:0 0 2px;color:var(--mv-dim);font-size:11px;line-height:1.65}
-.mv-src{display:flex;align-items:center;gap:8px;padding:8px 10px;border:.5px solid var(--mv-line);border-radius:9px;background:color-mix(in srgb,var(--mv-bg) 55%,transparent)}
-.mv-src .radio{width:16px;height:16px;flex:none;border-radius:50%;border:1.5px solid var(--mv-line);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
-.mv-src .radio.on{border-color:var(--mv-accent)}
-.mv-src .radio.on::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--mv-accent)}
-.mv-src .meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
-.mv-src .meta b{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mv-src .meta span{font-size:10.5px;color:var(--mv-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mv-src .badge{font-size:10px;padding:1px 6px;border-radius:999px;border:.5px solid var(--mv-line);color:var(--mv-dim);flex:none}
-.mv-form{border:.5px solid var(--mv-line);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:8px;background:color-mix(in srgb,var(--mv-bg) 42%,transparent)}
-.mv-form .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.mv-field{display:flex;flex-direction:column;gap:3px;min-width:0}
-.mv-field label{font-size:10.5px;color:var(--mv-dim)}
-.mv-field input,.mv-field select{background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:6px;padding:6px 8px;font:inherit;font-size:12px;outline:none;min-width:0}
-.mv-field input:focus,.mv-field select:focus{border-color:var(--mv-accent)}
-.mv-field.check{flex-direction:row;align-items:center;gap:7px}
-.mv-field.check label{font-size:12px;color:var(--mv-text);cursor:pointer}
-.mv-field.check input{appearance:auto;width:13px;height:13px;padding:0;margin:0}
-.mv-dialog .footer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-top:.5px solid var(--mv-line)}
-.mv-dialog .footer .right{display:flex;gap:8px}
-
-.mv-seg{display:flex;gap:2px;padding:3px;border:.5px solid var(--mv-line);border-radius:9px;background:var(--mv-input)}
-.mv-seg button{appearance:none;border:0;background:transparent;color:var(--mv-dim);font:inherit;font-size:11.5px;padding:6px 12px;border-radius:6px;cursor:pointer;flex:1}
-.mv-seg button.on{background:color-mix(in srgb,var(--mv-accent) 22%,transparent);color:var(--mv-text)}
-.mv-seg button:focus-visible,.mv-icon-btn:focus-visible{outline:2px solid var(--mv-accent);outline-offset:1px}
-/* Docked inside the session right sidebar: fill the tab body, tighten chrome. */
-/* The host already draws the tab strip right above this body, so the floating
-   toolbar keeps a visible gap instead of hugging it; the layer card follows the
-   same offset so the two never collide when the action row wraps. */
-.mv-root.mv-docked{container-type:inline-size;margin-top:9px}
-.mv-root.mv-docked .mv-top{top:20px;left:20px;right:20px;gap:8px}
-.mv-root.mv-docked .mv-brand{padding:6px 10px;flex:none;gap:6px}
-.mv-root.mv-docked .mv-actions{gap:0;padding:3px;flex:0 1 auto;max-width:100%;margin-left:auto;min-width:0;row-gap:2px}
-.mv-root.mv-docked .mv-right{top:96px;right:20px;width:min(300px,calc(100% - 40px));max-height:calc(100% - 250px)}
-.mv-root.mv-docked .mv-shader{top:96px;left:20px;width:min(320px,calc(100% - 40px));max-height:calc(100% - 250px)}
-.mv-root.mv-docked .mv-dialog{width:min(680px,96%)}
-/* Narrow docked panes: the host tab already shows the panel title, so drop the
-   duplicated brand title, then the status text, then the whole brand, keeping
-   the action row on one line as long as possible. */
-@container (max-width: 900px){
-  .mv-root.mv-docked .mv-brand b{display:none}
-}
-@container (max-width: 760px){
-  .mv-root.mv-docked .mv-actions .mv-btn{padding:6px 8px}
-  .mv-root.mv-docked .mv-actions .mv-sep{margin:0 1px}
-  .mv-root.mv-docked .mv-actions .mv-btn.icon{padding:7px 6px}
-}
-@container (max-width: 640px){
-  .mv-root.mv-docked .mv-brand span{display:none}
-  .mv-root.mv-docked .mv-brand{padding:6px 8px}
-}
-@container (max-width: 540px){
-  .mv-root.mv-docked .mv-brand{display:none}
-  .mv-root.mv-docked .mv-actions{justify-content:flex-end}
-}
-/* 320px-wide docks: drop the separators and extra padding so the action row
-   wraps cleanly instead of overflowing the pane. */
-@container (max-width: 420px){
-  .mv-root.mv-docked .mv-top{left:12px;right:12px;gap:6px}
-  .mv-root.mv-docked .mv-actions .mv-btn{padding:6px 7px}
-  .mv-root.mv-docked .mv-actions .mv-sep{display:none}
-  .mv-root.mv-docked .mv-actions .mv-btn.icon{padding:7px 6px}
-  .mv-root.mv-docked .mv-layers{top:92px;right:12px;width:min(284px,calc(100% - 24px))}
-  .mv-root.mv-docked .mv-right{top:92px;right:12px;width:min(300px,calc(100% - 24px));max-height:calc(100% - 236px)}
-  .mv-root.mv-docked .mv-right .mv-layers{position:static;top:auto;right:auto;width:100%;max-height:none}
-  .mv-root.mv-docked .mv-right .mv-analysis{max-width:100%}
-  .mv-root.mv-docked .mv-tools{max-height:min(48%,360px)}
-  .mv-root.mv-docked .mv-shader{top:92px;left:12px;width:min(320px,calc(100% - 24px));max-height:calc(100% - 236px)}
-}
-/* Snapshot mode: the picture is meant to be clean, so every overlay is hidden. */
-.mv-root.mv-capturing .mv-top,.mv-root.mv-capturing .mv-urlbar,.mv-root.mv-capturing .mv-right,.mv-root.mv-capturing .mv-shader,.mv-root.mv-capturing .mv-layers,.mv-root.mv-capturing .mv-analysis,.mv-root.mv-capturing .mv-hud,.mv-root.mv-capturing .mv-attr,.mv-root.mv-capturing .mv-credits,.mv-root.mv-capturing .mv-pick,.mv-root.mv-capturing .mv-measure,.mv-root.mv-capturing .mv-toast,.mv-root.mv-capturing .mv-select,.mv-root.mv-capturing .mv-sel-anchor,.mv-root.mv-capturing .mv-sel-hint,.mv-root.mv-capturing .mv-tour,.mv-root.mv-capturing .mv-scene-details,.mv-root.mv-capturing .mv-overlay,.mv-root.mv-capturing .mv-compass,.mv-root.mv-capturing .mv-modal{visibility:hidden!important}
-.mv-about{display:flex;flex-direction:column;gap:12px;padding:2px 0;font-size:12px}
-.mv-about .intro{margin:0;color:var(--mv-dim);line-height:1.75}
-.mv-about .row{display:flex;gap:12px;align-items:baseline}
-.mv-about .row .key{width:76px;flex:none;color:var(--mv-dim);font-size:11px}
-.mv-about a{color:var(--mv-accent);text-decoration:none;word-break:break-all}
-.mv-about a:hover{text-decoration:underline}
-.mv-about .team{display:flex;flex-direction:column;gap:1px}
-.mv-about .team small{color:var(--mv-dim);font-size:10.5px}
-.mv-toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px;border:.5px solid var(--mv-line);border-radius:9px;background:color-mix(in srgb,var(--mv-bg) 55%,transparent)}
-.mv-toggle .text{display:flex;flex-direction:column;gap:2px;min-width:0}
-.mv-toggle .text b{font-size:12px;font-weight:600}
-.mv-toggle .text span{color:var(--mv-dim);font-size:10.5px;line-height:1.5}
-.mv-toggle input{appearance:auto;width:15px;height:15px;flex:none;margin:0;cursor:pointer}
-/* Local path authorisation dialog: narrower than the settings dialog, with
-   labelled path rows so the user sees exactly which folder is granted. */
-.mv-access{width:min(560px,94%)}
-.mv-access-path{display:flex;flex-direction:column;gap:6px;border:.5px solid var(--mv-line);border-radius:9px;padding:9px 11px;background:color-mix(in srgb,var(--mv-bg) 42%,transparent)}
-.mv-access-path .row{display:flex;gap:10px;align-items:baseline;min-width:0}
-.mv-access-path .key{flex:none;width:54px;font-size:10.5px;color:var(--mv-dim)}
-.mv-access-path code{flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;line-height:1.55;color:var(--mv-text);word-break:break-all;user-select:text}
-.mv-access .mv-note b{color:var(--mv-text);font-weight:600}
-.mv-access .footer .right{margin-left:auto}
-.mv-health{width:min(680px,94%)}
-.mv-health-loading{display:flex;flex-direction:column;align-items:center;gap:12px;padding:18px 0}
-.mv-health-rows{display:flex;flex-direction:column;gap:5px}
-.mv-health-rows .row{display:flex;gap:10px;font-size:12px;line-height:1.5}
-.mv-health-rows .key{width:112px;flex:none;color:var(--mv-dim);font-size:11px}
-.mv-health-rows .value{min-width:0;word-break:break-all}
-.mv-health-section{display:flex;flex-direction:column;gap:6px;border-top:.5px solid var(--mv-line);padding-top:8px}
-.mv-health-section>b{font-size:12px}
-.mv-health-runtime{font-size:11.5px;color:var(--mv-dim);line-height:1.6}
-.mv-health .issues{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px;max-height:220px;overflow:auto}
-.mv-health .issues li{display:flex;gap:8px;align-items:baseline;font-size:11.5px;line-height:1.55}
-.mv-health .issues .badge{flex:none;font-size:10px;padding:1px 6px;border-radius:999px;border:.5px solid var(--mv-line);color:var(--mv-dim)}
-.mv-health .issues .lvl-error .badge{color:#ff8b8b;border-color:rgba(255,139,139,.45)}
-.mv-health .issues .lvl-warn .badge{color:#ffc46b;border-color:rgba(255,196,107,.45)}
-.mv-health .issues code{flex:none;color:var(--mv-accent);font-size:10.5px}
-.mv-health .issues .msg{color:var(--mv-dim);word-break:break-word}
-.mv-health-path{display:flex;align-items:center;gap:8px;border-top:.5px solid var(--mv-line);padding-top:8px;font-size:11px}
-.mv-health-path .key{flex:none;color:var(--mv-dim)}
-.mv-health-path code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mv-text);direction:rtl;text-align:left}
-/* Narrow panes: keep the primary cursor/elevation readout on one line and drop
-   secondary telemetry instead of letting every glyph wrap into a vertical column. */
-@container (max-width: 560px){
-  .mv-root.mv-docked .mv-hud .mv-hud-camera,.mv-root.mv-docked .mv-hud .mv-hud-heading{display:none}
-  .mv-root.mv-docked .mv-hud .mv-hud-layer{display:none}
-}
-@container (max-width: 420px){
-  .mv-root.mv-docked .mv-hud{padding:6px 9px;font-size:10.5px;gap:2px}
-  .mv-root.mv-docked .mv-hud .mv-hud-fps{display:none}
-}
-@media (max-width: 760px){
-  .mv-hud .mv-hud-camera,.mv-hud .mv-hud-heading,.mv-hud .mv-hud-layer{display:none}
-}
-@media (max-width: 480px){
-  .mv-hud{padding:6px 9px;font-size:10.5px;gap:2px}
-  .mv-hud .mv-hud-fps{display:none}
-}
-/* v1.7 P0 — the scene as an instrument: a restrained vignette instead of more
-   chrome, a selection card with corner brackets, and the tour story bar. */
-.mv-root::after{content:"";position:absolute;inset:0;z-index:3;pointer-events:none;background:radial-gradient(115% 115% at 50% 46%,rgba(3,7,13,0) 56%,rgba(3,7,13,.26) 100%)}
-.mv-root[data-mv-theme="light"]::after{background:radial-gradient(115% 115% at 50% 46%,rgba(24,34,50,0) 58%,rgba(24,34,50,.10) 100%)}
-.mv-root.mv-capturing::after{display:none}
-.mv-sel-anchor{position:absolute;left:0;top:0;width:0;height:0;z-index:8;pointer-events:none}
-.mv-sel-anchor .c{position:absolute;width:11px;height:11px;border:1.5px solid #7dd3fc;filter:drop-shadow(0 1px 3px rgba(0,0,0,.45))}
-.mv-sel-anchor .c.tl{left:-26px;top:-26px;border-right:0;border-bottom:0}
-.mv-sel-anchor .c.tr{left:15px;top:-26px;border-left:0;border-bottom:0}
-.mv-sel-anchor .c.bl{left:-26px;top:15px;border-right:0;border-top:0}
-.mv-sel-anchor .c.br{left:15px;top:15px;border-left:0;border-top:0}
-.mv-sel-anchor .leader{position:absolute;left:0;top:14px;width:1px;height:52px;background:linear-gradient(180deg,rgba(125,211,252,.9),rgba(125,211,252,.02))}
-.mv-sel-anchor .chip{position:absolute;left:8px;top:38px;padding:2px 6px;border-radius:5px;background:rgba(6,12,20,.78);color:#d8ecff;font:inherit;font-size:10.5px;font-variant-numeric:tabular-nums;white-space:nowrap;border:.5px solid rgba(125,211,252,.35)}
-.mv-select{position:absolute;box-sizing:border-box;left:0;right:0;margin:0 auto;bottom:18px;z-index:12;width:min(360px,calc(100% - 24px));max-height:calc(100% - 132px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:9px;animation:mv-fade .16s cubic-bezier(.16,1,.3,1)}
-.mv-scene-details{position:absolute;top:64px;right:12px;z-index:30;width:min(360px,calc(100% - 24px));max-height:calc(100% - 130px);overflow:auto;border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;animation:mv-fade .16s ease-out}
-.mv-scene-details>header{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:600;color:var(--mv-text)}
-.mv-sd-section{display:flex;flex-direction:column;gap:4px;border-top:.5px solid var(--mv-line);padding-top:7px}
-.mv-sd-section:first-of-type{border-top:0;padding-top:0}
-.mv-sd-title{font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;color:var(--mv-dim)}
-.mv-sd-row{display:flex;align-items:baseline;gap:8px;font-size:11.5px}
-.mv-sd-row span{color:var(--mv-dim);flex:none}
-.mv-sd-row b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mv-sd-layer{display:flex;flex-direction:column;gap:2px;font-size:11.5px;padding:4px 0}
-.mv-sd-layer b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mv-sd-layer span{color:var(--mv-dim);font-size:10.5px;font-variant-numeric:tabular-nums}
-.mv-sd-empty{font-size:11px;color:var(--mv-dim)}
-.mv-sd-warn{font-size:10.5px;line-height:1.45;color:#f0b84b;margin:0}
-.mv-select header{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--mv-dim);font-size:10.5px;letter-spacing:.04em;text-transform:uppercase}
-.mv-select h3{margin:0;font-size:15px;font-weight:600;line-height:1.4;color:var(--mv-text);overflow-wrap:anywhere}
-.mv-select p{margin:0}
-.mv-select .layer{font-size:11px;color:var(--mv-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mv-select .facts{display:flex;flex-direction:column;gap:4px;border-top:.5px solid var(--mv-line);border-bottom:.5px solid var(--mv-line);padding:7px 0}
-.mv-select .fact{display:flex;align-items:baseline;gap:6px;font-size:11.5px}
-.mv-select .fact .key{color:var(--mv-dim);flex:none}
-.mv-select .fact b{font-weight:600;font-variant-numeric:tabular-nums}
-.mv-select .fact em{flex:1;min-width:0;text-align:right;font-style:normal;font-size:10.5px;color:var(--mv-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mv-select .fact .mv-sel-conf{margin-left:auto;flex:none;font-size:9.5px;line-height:1;padding:2px 5px;border-radius:5px;border:1px solid color-mix(in srgb,currentColor 45%,transparent);background:color-mix(in srgb,currentColor 12%,transparent);white-space:nowrap}
-.mv-select .props{display:flex;flex-direction:column;gap:3px;border-bottom:.5px solid var(--mv-line);padding:6px 0;min-height:0}
-.mv-select .props-title{font-size:10px;letter-spacing:.04em;text-transform:uppercase;color:var(--mv-dim)}
-.mv-select .prop{display:flex;align-items:baseline;gap:8px;font-size:11px;min-width:0}
-.mv-select .prop span{flex:none;max-width:42%;color:var(--mv-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mv-select .prop b{flex:1;min-width:0;text-align:right;font-weight:600;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mv-sel-conf.high{color:#4ade80}
-.mv-sel-conf.medium{color:#f0b84b}
-.mv-sel-conf.low{color:#ff8b8b}
-.mv-select .sampling{font-size:10px;color:var(--mv-dim);line-height:1.45}
-.mv-select .footnote{margin:0;font-size:9.5px;line-height:1.45;color:color-mix(in srgb,var(--mv-dim) 78%,transparent)}
-.mv-select .actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
-.mv-select .actions .mv-cta{flex:1;padding:6px 8px;font-size:11.5px;white-space:nowrap}
-.mv-select .actions .mv-cta:disabled{opacity:.5;cursor:default}
-.mv-select-loading{flex-direction:row;align-items:center;gap:9px;font-size:11.5px;color:var(--mv-dim)}
-.mv-select-loading .mv-spinner{width:14px;height:14px;border-width:2px}
-.mv-select-error{font-size:11.5px;line-height:1.5;color:color-mix(in srgb,#ff8b8b 78%,var(--mv-text));border-left:2px solid #ff8b8b;padding-left:8px}
-.mv-sel-hint{position:absolute;left:0;right:0;margin:0 auto;width:max-content;top:62px;z-index:11;padding:6px 12px;border-radius:999px;font-size:11px;color:var(--mv-dim);pointer-events:none;white-space:nowrap;max-width:calc(100% - 24px);overflow:hidden;text-overflow:ellipsis}
-.mv-tour{position:absolute;left:0;right:0;margin:0 auto;bottom:18px;z-index:12;width:min(560px,calc(100% - 20px));border-radius:12px;padding:9px 12px 10px;display:flex;flex-direction:column;gap:6px;animation:mv-fade .2s cubic-bezier(.16,1,.3,1)}
-.mv-tour-head{display:flex;align-items:center;gap:8px}
-.mv-tour-head b{font-size:11px;font-weight:600;letter-spacing:.03em;color:var(--mv-dim);text-transform:uppercase}
-.mv-tour-progress{margin-left:auto;font-size:10.5px;color:var(--mv-dim);font-variant-numeric:tabular-nums}
-.mv-tour-caption{margin:0;font-size:13px;line-height:1.5;color:var(--mv-text)}
-.mv-tour-actions{display:flex;align-items:center;gap:6px}
-.mv-tour-actions .mv-cta{flex:1;padding:6px 10px;font-size:11.5px}
-.mv-tour-hint{margin:0;font-size:10px;color:var(--mv-dim)}
-@keyframes mv-fade{from{opacity:0}to{opacity:1}}
-.mv-group-actions{display:flex;gap:6px;flex:none}
-.mv-bookmark{display:flex;flex-direction:column;gap:0}
-.mv-caption{background:var(--mv-input);border:.5px solid var(--mv-line);color:var(--mv-text);border-radius:6px;padding:4px 7px;font:inherit;font-size:11px;margin:0 8px 4px;outline:none;min-width:0}
-.mv-caption:focus{border-color:var(--mv-accent)}
-.mv-caption::placeholder{color:color-mix(in srgb,var(--mv-dim) 70%,transparent)}
-.mv-tool-group{display:block;padding:8px 0 4px;border-top:.5px solid var(--mv-line);min-width:0}
-.mv-tool-group:first-child{border-top:0;padding-top:4px}
-.mv-tool-group>.mv-group-title{display:block;margin:0 0 5px;font-size:11px;line-height:1.4;color:var(--mv-dim);font-weight:600}
-.mv-tool-group-body{display:flex;flex-direction:column;gap:5px;min-width:0}
-.mv-tool-group-body>.mv-none,.mv-tool-group-body .mv-selection>.mv-none{margin:0;padding:1px 0 1px 8px;border-left:2px solid color-mix(in srgb,var(--mv-accent) 28%,var(--mv-line));font-size:11px;line-height:1.5;overflow-wrap:break-word}
-.mv-tool-group-body>.mv-tool-grid{margin:3px 0 6px}
-.mv-tool-group-body .mv-cta,.mv-selection-actions .mv-cta{box-sizing:border-box;min-height:0;font-size:11px;line-height:1.4}
-.mv-tools .mv-cta{border:.5px solid var(--mv-line);border-radius:8px;box-shadow:none;word-break:normal}
-.mv-tools .mv-cta[aria-pressed="true"]{border-color:var(--mv-accent);background:color-mix(in srgb,var(--mv-accent) 13%,var(--mv-glass));color:var(--mv-text);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--mv-accent) 22%,transparent)}
-.mv-tool-group-body>.mv-cta{width:100%;white-space:normal;text-wrap:pretty;padding:5px 8px}
-.mv-tool-group-body .mv-selection{margin:0;gap:5px;min-width:0}
-.mv-selection-modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
-.mv-selection-modes .mv-cta{width:100%;padding:6px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mv-tools .mv-group-actions{display:flex;gap:6px}
-.mv-tools .mv-sun{margin:0}
-.mv-bookmark-name{appearance:none;background:transparent;border:0;color:inherit;font:inherit;text-align:left;cursor:pointer;padding:4px 0}
-.mv-root :is(button,input,select,textarea):focus-visible{outline:2px solid var(--mv-accent);outline-offset:2px}
-.mv-data-panel{display:flex;flex-direction:column;min-height:0;overflow:auto;overscroll-behavior:contain}
-.mv-select>*{flex-shrink:0}
-.mv-select .layer,.mv-select .prop,.mv-select .fact{font-size:12px}
-.mv-select .sampling,.mv-select .footnote,.mv-select .props-title,.mv-select .fact em{font-size:11px;line-height:1.5;color:var(--mv-dim)}
-.mv-select .fact .mv-sel-conf{font-size:11px;line-height:1.2}
-.mv-root .mv-sel-conf.high{color:light-dark(#167344,#76e0a4)}
-.mv-root .mv-sel-conf.medium{color:light-dark(#8a5208,#f0be65)}
-.mv-root .mv-sel-conf.low{color:light-dark(#b52b35,#ffadb4)}
-${VECTOR_CSS}
-${VISION_CSS}
-${SELECTION_QUESTION_CSS}
-@container (max-width:480px){
-  .mv-root.mv-docked .mv-right{left:12px;right:12px;width:auto;max-height:calc(100% - 132px)}
-  .mv-root.mv-docked .mv-shader{box-sizing:border-box;left:12px;right:12px;width:auto;max-height:calc(100% - 132px)}
-  .mv-root.mv-docked .mv-tools{max-height:none}
-  .mv-root .mv-select,.mv-root .mv-vector-card{left:12px;right:12px;width:auto;margin:0;bottom:16px;max-height:calc(100% - 132px)}
-  .mv-root:has(.mv-shader) .mv-right,.mv-root:has(.mv-select) .mv-right,.mv-root:has(.mv-select) .mv-shader{visibility:hidden;pointer-events:none}
-  .mv-root:has(.mv-vector-card) :is(.mv-right,.mv-shader,.mv-select),.mv-root:has(.mv-scene-details) :is(.mv-right,.mv-shader,.mv-select,.mv-vector-card){visibility:hidden;pointer-events:none}
-  .mv-root .mv-select .actions .mv-cta{flex:1 1 100px;min-height:36px}
-}
-@media(pointer:coarse){
-  .mv-root .mv-icon-btn{width:44px;height:44px}
-  .mv-root .mv-layer{flex-wrap:wrap}
-  .mv-root .mv-cta,.mv-root .mv-layer-tab{min-height:44px}
-}
-@media(prefers-reduced-motion:reduce){.mv-root *,.mv-root *::before,.mv-root *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
-`;
-var TOOL_CSS = `
-.mv-toolrow{display:flex;align-items:center;min-width:0;height:calc(24px + var(--dsh-content-font-delta,0px));color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(24px + var(--dsh-content-font-delta,0px))}
-.mv-toolrow .glyph{display:inline-flex;flex:none;align-items:center;justify-content:center;width:calc(16px + var(--dsh-content-font-delta,0px));height:calc(16px + var(--dsh-content-font-delta,0px));margin-right:6px;color:inherit}
-.mv-toolrow .glyph svg{width:calc(14px + var(--dsh-content-font-delta,0px));height:calc(14px + var(--dsh-content-font-delta,0px))}
-.mv-toolrow .title{flex:none;color:inherit}
-.mv-toolrow .sep{flex:none;width:2px;height:2px;margin:0 8px;border-radius:1px;background:var(--dsw-alias-label-caption,#a8adb5)}
-.mv-toolrow .summary{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mv-toolrow[data-state="error"] .summary{color:var(--dsw-alias-state-error-primary,#e5484d)}
-.mv-toolrow .open{appearance:none;flex:none;margin-left:8px;border:.5px solid var(--dsw-alias-border-l1,#d0d4da);border-radius:999px;background:var(--dsw-alias-bg-base,transparent);color:var(--dsw-alias-label-secondary,#5b6068);font:inherit;font-size:11px;line-height:16px;padding:2px 9px;cursor:pointer;opacity:.72;transition:opacity .1s,background .1s}
-.mv-toolrow .open:hover,.mv-toolrow .open:focus-visible{opacity:1;background:var(--dsw-alias-interactive-bg-hover-solid,rgba(127,127,127,.16));color:var(--dsw-alias-label-primary,#0f1115)}
-.mv-toolrow .open:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:1px}
-.mv-toolrow .thumb{flex:none;display:inline-flex;margin-left:8px;width:40px;height:24px;overflow:hidden;border-radius:4px;border:.5px solid var(--dsw-alias-border-l1,#d0d4da);background:var(--dsw-alias-bg-base,transparent)}
-.mv-toolrow .thumb img{display:block;width:100%;height:100%;object-fit:cover}
-`;
 
 // src/client/ui/reveal-panel.js
 function revealPanel() {
@@ -9372,8 +10465,8 @@ function revealPanel() {
 }
 
 // src/client/ui/dialogs.js
-var import_react7 = __toESM(require("react"), 1);
-var h5 = import_react7.default.createElement;
+var import_react10 = __toESM(require("react"), 1);
+var h6 = import_react10.default.createElement;
 var SOURCE_TYPES = {
   imagery: ["xyz", "arcgis", "wms"],
   terrain: ["arcgis", "cesium"]
@@ -9393,42 +10486,42 @@ var emptySource = (kind) => ({
 });
 function SourceForm({ kind, source, onPickLocal, onChange, onCancel, t: t2 }) {
   const set = (patch) => onChange({ ...source, ...patch });
-  const field = (label, input) => h5("div", { className: "mv-field" }, h5("label", null, label), input);
+  const field = (label, input) => h6("div", { className: "mv-field" }, h6("label", null, label), input);
   const pickTiles = async () => {
     if (typeof onPickLocal !== "function") return;
     const url = await onPickLocal();
     if (url) set({ type: "xyz", url, maximumLevel: source.maximumLevel ?? 18 });
   };
-  const text = (key, value, placeholder) => h5("input", {
+  const text = (key, value, placeholder) => h6("input", {
     key,
     value: value ?? "",
     placeholder: placeholder ?? "",
     onChange: (event) => set({ [key]: event.target.value })
   });
-  return h5(
+  return h6(
     "div",
     { className: "mv-form" },
-    h5(
+    h6(
       "div",
       { className: "grid" },
       field(t2("settings.field.name"), text("name")),
       field(
         t2("settings.field.type"),
-        h5(
+        h6(
           "select",
           { value: source.type, onChange: (event) => set({ type: event.target.value }) },
-          SOURCE_TYPES[kind].map((type) => h5("option", { key: type, value: type }, t2(SOURCE_TYPE_KEY[type])))
+          SOURCE_TYPES[kind].map((type) => h6("option", { key: type, value: type }, t2(SOURCE_TYPE_KEY[type])))
         )
       )
     ),
     field(t2("settings.field.url"), text("url", source.url, kind === "imagery" ? "https://…/{z}/{x}/{y}.png" : "https://…")),
     field(t2("settings.field.credit"), text("credit", source.credit)),
-    kind === "imagery" && source.type === "xyz" ? h5(
+    kind === "imagery" && source.type === "xyz" ? h6(
       "div",
       { className: "grid" },
       field(
         t2("settings.field.maxLevel"),
-        h5("input", {
+        h6("input", {
           type: "number",
           min: 0,
           max: 25,
@@ -9438,19 +10531,19 @@ function SourceForm({ kind, source, onPickLocal, onChange, onCancel, t: t2 }) {
       ),
       field(
         t2("settings.field.tilingScheme"),
-        h5(
+        h6(
           "select",
           {
             value: source.tilingScheme ?? "web-mercator",
             onChange: (event) => set({ tilingScheme: event.target.value })
           },
-          h5("option", { value: "web-mercator" }, t2("settings.tiling.webMercator")),
-          h5("option", { value: "geographic" }, t2("settings.tiling.geographic"))
+          h6("option", { value: "web-mercator" }, t2("settings.tiling.webMercator")),
+          h6("option", { value: "geographic" }, t2("settings.tiling.geographic"))
         )
       ),
       field(
         t2("settings.field.subdomains"),
-        h5("input", {
+        h6("input", {
           value: (source.subdomains ?? []).join(","),
           onChange: (event) => set({
             subdomains: event.target.value.split(",").map((item) => item.trim()).filter((item) => item !== "")
@@ -9458,24 +10551,24 @@ function SourceForm({ kind, source, onPickLocal, onChange, onCancel, t: t2 }) {
         })
       )
     ) : null,
-    kind === "imagery" && source.type === "xyz" ? h5(
+    kind === "imagery" && source.type === "xyz" ? h6(
       "div",
       { className: "grid" },
-      h5(
+      h6(
         "div",
         { className: "mv-field check" },
-        h5("input", {
+        h6("input", {
           id: "mv-reverse-y",
           type: "checkbox",
           checked: source.reverseY === true,
           onChange: (event) => set({ reverseY: event.target.checked })
         }),
-        h5("label", { htmlFor: "mv-reverse-y" }, t2("settings.field.tms"))
+        h6("label", { htmlFor: "mv-reverse-y" }, t2("settings.field.tms"))
       ),
-      h5(
+      h6(
         "div",
         { className: "mv-field" },
-        h5(
+        h6(
           "button",
           { type: "button", className: "mv-cta", onClick: pickTiles },
           t2("settings.field.localTiles")
@@ -9483,48 +10576,48 @@ function SourceForm({ kind, source, onPickLocal, onChange, onCancel, t: t2 }) {
       )
     ) : null,
     kind === "imagery" && source.type === "wms" ? field(t2("settings.field.layers"), text("layers", source.layers)) : null,
-    kind === "terrain" ? h5(
+    kind === "terrain" ? h6(
       "div",
       { className: "grid" },
-      h5(
+      h6(
         "div",
         { className: "mv-field check" },
-        h5("input", {
+        h6("input", {
           id: "mv-normals",
           type: "checkbox",
           checked: source.requestVertexNormals === true,
           onChange: (event) => set({ requestVertexNormals: event.target.checked })
         }),
-        h5("label", { htmlFor: "mv-normals" }, t2("settings.field.normals"))
+        h6("label", { htmlFor: "mv-normals" }, t2("settings.field.normals"))
       ),
-      h5(
+      h6(
         "div",
         { className: "mv-field check" },
-        h5("input", {
+        h6("input", {
           id: "mv-water",
           type: "checkbox",
           checked: source.requestWaterMask === true,
           onChange: (event) => set({ requestWaterMask: event.target.checked })
         }),
-        h5("label", { htmlFor: "mv-water" }, t2("settings.field.waterMask"))
+        h6("label", { htmlFor: "mv-water" }, t2("settings.field.waterMask"))
       )
     ) : null,
-    h5(
+    h6(
       "div",
       { style: { display: "flex", justifyContent: "flex-end", gap: "8px" } },
-      h5("button", { type: "button", className: "mv-cta", onClick: onCancel }, t2("btn.cancel"))
+      h6("button", { type: "button", className: "mv-cta", onClick: onCancel }, t2("btn.cancel"))
     )
   );
 }
 function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLocal, onSave, onClose, messages, meta, bridgeOn, bridgeReload }) {
   const t2 = messages;
-  const [draft, setDraft] = import_react7.default.useState(() => clone(config));
-  const [tab, setTab] = import_react7.default.useState("imagery");
-  const [editing, setEditing] = import_react7.default.useState(null);
-  const field = (label, input) => h5("div", { className: "mv-field" }, h5("label", null, label), input);
-  const [autoOpen, setAutoOpen] = import_react7.default.useState(readAutoOpen);
+  const [draft, setDraft] = import_react10.default.useState(() => clone(config));
+  const [tab, setTab] = import_react10.default.useState("imagery");
+  const [editing, setEditing] = import_react10.default.useState(null);
+  const field = (label, input) => h6("div", { className: "mv-field" }, h6("label", null, label), input);
+  const [autoOpen, setAutoOpen] = import_react10.default.useState(readAutoOpen);
   const activeId = (kind) => kind === "imagery" ? draft.settings.imagery : draft.settings.terrain;
-  import_react7.default.useEffect(() => {
+  import_react10.default.useEffect(() => {
     const onKey = (event) => {
       if (event.key !== "Escape") return;
       event.stopPropagation();
@@ -9575,7 +10668,7 @@ function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLoc
     ["dark", "theme.dark"]
   ];
   const rowsFor = (kind) => draft[kind].map(
-    (source) => editing?.kind === kind && editing.id === source.id ? h5(SourceForm, {
+    (source) => editing?.kind === kind && editing.id === source.id ? h6(SourceForm, {
       key: source.id,
       kind,
       source,
@@ -9583,10 +10676,10 @@ function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLoc
       onPickLocal,
       onChange: (next) => updateSource(kind, next),
       onCancel: () => setEditing(null)
-    }) : h5(
+    }) : h6(
       "div",
       { key: source.id, className: "mv-src" },
-      h5("span", {
+      h6("span", {
         className: `radio${activeId(kind) === source.id ? " on" : ""}`,
         role: "radio",
         "aria-checked": activeId(kind) === source.id,
@@ -9596,14 +10689,14 @@ function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLoc
           if (event.key === "Enter" || event.key === " ") selectSource(kind, source.id);
         }
       }),
-      h5(
+      h6(
         "div",
         { className: "meta" },
-        h5("b", null, source.name),
-        h5("span", null, source.url)
+        h6("b", null, source.name),
+        h6("span", null, source.url)
       ),
-      h5("span", { className: "badge" }, t2(SOURCE_TYPE_KEY[source.type] ?? source.type)),
-      h5(
+      h6("span", { className: "badge" }, t2(SOURCE_TYPE_KEY[source.type] ?? source.type)),
+      h6(
         "button",
         {
           type: "button",
@@ -9613,7 +10706,7 @@ function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLoc
         },
         "✎"
       ),
-      h5(
+      h6(
         "button",
         {
           type: "button",
@@ -9627,15 +10720,15 @@ function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLoc
       )
     )
   );
-  const appearance = h5(
+  const appearance = h6(
     "div",
     { style: { display: "flex", flexDirection: "column", gap: "10px" } },
-    h5("p", { className: "mv-note" }, t2("theme.appearanceHint")),
-    h5(
+    h6("p", { className: "mv-note" }, t2("theme.appearanceHint")),
+    h6(
       "div",
       { className: "mv-seg", role: "radiogroup" },
       segments.map(
-        ([value, key]) => h5(
+        ([value, key]) => h6(
           "button",
           {
             key: value,
@@ -9649,17 +10742,17 @@ function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLoc
         )
       )
     ),
-    h5("p", { className: "mv-note" }, `${t2("theme.auto")} · ${environmentDark ? t2("theme.dark") : t2("theme.light")}`),
-    h5(
+    h6("p", { className: "mv-note" }, `${t2("theme.auto")} · ${environmentDark ? t2("theme.dark") : t2("theme.light")}`),
+    h6(
       "label",
       { className: "mv-toggle" },
-      h5(
+      h6(
         "span",
         { className: "text" },
-        h5("b", null, t2("settings.autoOpenPanel")),
-        h5("span", null, t2("settings.autoOpenPanelHint"))
+        h6("b", null, t2("settings.autoOpenPanel")),
+        h6("span", null, t2("settings.autoOpenPanelHint"))
       ),
-      h5("input", {
+      h6("input", {
         type: "checkbox",
         checked: autoOpen,
         onChange: (event) => {
@@ -9668,16 +10761,16 @@ function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLoc
         }
       })
     ),
-    h5(
+    h6(
       "label",
       { className: "mv-toggle" },
-      h5(
+      h6(
         "span",
         { className: "text" },
-        h5("b", null, t2("settings.screenshotHud")),
-        h5("span", null, t2("settings.screenshotHudHint"))
+        h6("b", null, t2("settings.screenshotHud")),
+        h6("span", null, t2("settings.screenshotHudHint"))
       ),
-      h5("input", {
+      h6("input", {
         type: "checkbox",
         checked: draft.settings.screenshotHud === true,
         onChange: (event) => setDraft((current) => ({
@@ -9688,7 +10781,7 @@ function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLoc
     ),
     field(
       t2("settings.quality"),
-      h5(
+      h6(
         "select",
         {
           value: draft.settings.quality === "high" ? "high" : "balanced",
@@ -9697,21 +10790,21 @@ function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLoc
             settings: { ...current.settings, quality: event.target.value }
           }))
         },
-        h5("option", { value: "balanced" }, t2("settings.qualityBalanced")),
-        h5("option", { value: "high" }, t2("settings.qualityHigh"))
+        h6("option", { value: "balanced" }, t2("settings.qualityBalanced")),
+        h6("option", { value: "high" }, t2("settings.qualityHigh"))
       )
     ),
-    h5("p", { className: "mv-note" }, t2("settings.qualityHint")),
-    h5(
+    h6("p", { className: "mv-note" }, t2("settings.qualityHint")),
+    h6(
       "label",
       { className: "mv-toggle" },
-      h5(
+      h6(
         "span",
         { className: "text" },
-        h5("b", null, t2("settings.terrainDepthTest")),
-        h5("span", null, t2("settings.terrainDepthTestHint"))
+        h6("b", null, t2("settings.terrainDepthTest")),
+        h6("span", null, t2("settings.terrainDepthTestHint"))
       ),
-      h5("input", {
+      h6("input", {
         type: "checkbox",
         // Missing/false = off: underground content stays visible, matching the
         // Cesium default and the documented behaviour before v1.5.
@@ -9722,16 +10815,16 @@ function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLoc
         }))
       })
     ),
-    h5(
+    h6(
       "label",
       { className: "mv-toggle" },
-      h5(
+      h6(
         "span",
         { className: "text" },
-        h5("b", null, t2("settings.showLayers")),
-        h5("span", null, t2("settings.showLayersHint"))
+        h6("b", null, t2("settings.showLayers")),
+        h6("span", null, t2("settings.showLayersHint"))
       ),
-      h5("input", {
+      h6("input", {
         type: "checkbox",
         checked: draft.settings.showLayers !== false,
         onChange: (event) => setDraft((current) => ({
@@ -9740,16 +10833,16 @@ function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLoc
         }))
       })
     ),
-    h5(
+    h6(
       "label",
       { className: "mv-toggle" },
-      h5(
+      h6(
         "span",
         { className: "text" },
-        h5("b", null, t2("settings.showHud")),
-        h5("span", null, t2("settings.showHudHint"))
+        h6("b", null, t2("settings.showHud")),
+        h6("span", null, t2("settings.showHudHint"))
       ),
-      h5("input", {
+      h6("input", {
         type: "checkbox",
         checked: draft.settings.showHud !== false,
         onChange: (event) => setDraft((current) => ({
@@ -9758,16 +10851,16 @@ function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLoc
         }))
       })
     ),
-    h5(
+    h6(
       "label",
       { className: "mv-toggle" },
-      h5(
+      h6(
         "span",
         { className: "text" },
-        h5("b", null, t2("settings.hudDetailed")),
-        h5("span", null, t2("settings.hudDetailedHint"))
+        h6("b", null, t2("settings.hudDetailed")),
+        h6("span", null, t2("settings.hudDetailedHint"))
       ),
-      h5("input", {
+      h6("input", {
         type: "checkbox",
         // Off by default: the instrument keeps five numbers unless asked.
         checked: draft.settings.hudDetailed === true,
@@ -9781,69 +10874,69 @@ function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLoc
   const homepage = meta?.homepage ?? FALLBACK_ABOUT.homepage;
   const issuesUrl = meta?.issues ?? `${String(homepage).replace(/\/+$/, "")}/issues`;
   const teamUrl = meta?.team?.url ?? FALLBACK_ABOUT.teamUrl;
-  const about = h5(
+  const about = h6(
     "div",
     { className: "mv-about" },
-    h5("p", { className: "intro" }, t2("about.intro")),
-    h5(
+    h6("p", { className: "intro" }, t2("about.intro")),
+    h6(
       "div",
       { className: "row" },
-      h5("span", { className: "key" }, t2("about.version")),
-      h5("span", null, meta?.version ?? FALLBACK_ABOUT.version)
+      h6("span", { className: "key" }, t2("about.version")),
+      h6("span", null, meta?.version ?? FALLBACK_ABOUT.version)
     ),
-    h5(
+    h6(
       "div",
       { className: "row" },
-      h5("span", { className: "key" }, t2("about.homepage")),
-      h5("a", { href: homepage, target: "_blank", rel: "noopener noreferrer" }, homepage)
+      h6("span", { className: "key" }, t2("about.homepage")),
+      h6("a", { href: homepage, target: "_blank", rel: "noopener noreferrer" }, homepage)
     ),
-    h5(
+    h6(
       "div",
       { className: "row" },
-      h5("span", { className: "key" }, t2("about.issues")),
-      h5("a", { href: issuesUrl, target: "_blank", rel: "noopener noreferrer" }, "GitHub Issues")
+      h6("span", { className: "key" }, t2("about.issues")),
+      h6("a", { href: issuesUrl, target: "_blank", rel: "noopener noreferrer" }, "GitHub Issues")
     ),
-    h5(
+    h6(
       "div",
       { className: "row" },
-      h5("span", { className: "key" }, t2("about.team")),
-      h5(
+      h6("span", { className: "key" }, t2("about.team")),
+      h6(
         "div",
         { className: "team" },
-        h5("a", { href: teamUrl, target: "_blank", rel: "noopener noreferrer" }, meta?.team?.name ?? t2("about.teamName")),
-        h5("small", null, teamUrl)
+        h6("a", { href: teamUrl, target: "_blank", rel: "noopener noreferrer" }, meta?.team?.name ?? t2("about.teamName")),
+        h6("small", null, teamUrl)
       )
     ),
-    h5(
+    h6(
       "div",
       { className: "row" },
-      h5("span", { className: "key" }, t2("about.agent")),
-      h5("span", null, bridgeReload ? t2("about.agent.stale") : bridgeOn ? t2("about.agent.on") : t2("about.agent.off"))
+      h6("span", { className: "key" }, t2("about.agent")),
+      h6("span", null, bridgeReload ? t2("about.agent.stale") : bridgeOn ? t2("about.agent.on") : t2("about.agent.off"))
     ),
-    h5(
+    h6(
       "div",
       { className: "row" },
-      h5("span", { className: "key" }, t2("about.licenseLabel")),
-      h5("span", null, t2("about.license"))
+      h6("span", { className: "key" }, t2("about.licenseLabel")),
+      h6("span", null, t2("about.license"))
     )
   );
-  return h5(
+  return h6(
     "div",
     { className: "mv-modal", onPointerDown: (event) => event.target === event.currentTarget && onClose() },
-    h5(
+    h6(
       "div",
       { className: "mv-dialog", role: "dialog", "aria-modal": true },
-      h5(
+      h6(
         "header",
         null,
-        h5("b", null, t2("settings.title")),
-        h5("button", { type: "button", className: "mv-icon-btn", onClick: onClose, title: t2("btn.close") }, "✕")
+        h6("b", null, t2("settings.title")),
+        h6("button", { type: "button", className: "mv-icon-btn", onClick: onClose, title: t2("btn.close") }, "✕")
       ),
-      h5(
+      h6(
         "div",
         { className: "mv-tabs" },
         [["imagery", "settings.tab.imagery"], ["terrain", "settings.tab.terrain"], ["appearance", "settings.tab.appearance"], ["about", "settings.tab.about"]].map(
-          ([value, key]) => h5(
+          ([value, key]) => h6(
             "button",
             {
               key: value,
@@ -9855,35 +10948,35 @@ function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLoc
           )
         )
       ),
-      h5(
+      h6(
         "div",
         { className: "body" },
-        tab === "about" ? about : tab === "appearance" ? appearance : h5(
-          import_react7.default.Fragment,
+        tab === "about" ? about : tab === "appearance" ? appearance : h6(
+          import_react10.default.Fragment,
           null,
-          h5("p", { className: "mv-note" }, t2(tab === "imagery" ? "settings.imageryHint" : "settings.terrainHint")),
+          h6("p", { className: "mv-note" }, t2(tab === "imagery" ? "settings.imageryHint" : "settings.terrainHint")),
           rowsFor(tab),
-          draft[tab].length === 0 && editing === null ? h5("p", { className: "mv-note" }, t2("settings.empty")) : null,
-          h5(
+          draft[tab].length === 0 && editing === null ? h6("p", { className: "mv-note" }, t2("settings.empty")) : null,
+          h6(
             "div",
             { style: { display: "flex", justifyContent: "flex-start" } },
-            h5("button", { type: "button", className: "mv-cta", onClick: () => addSource(tab) }, `+ ${t2("btn.add")}`)
+            h6("button", { type: "button", className: "mv-cta", onClick: () => addSource(tab) }, `+ ${t2("btn.add")}`)
           )
         )
       ),
-      h5(
+      h6(
         "div",
         { className: "footer" },
-        h5(
+        h6(
           "div",
           { style: { display: "flex", alignItems: "center", gap: "10px", minWidth: 0 } },
-          h5("button", { type: "button", className: "mv-cta", onClick: restore }, t2("btn.restore"))
+          h6("button", { type: "button", className: "mv-cta", onClick: restore }, t2("btn.restore"))
         ),
-        h5(
+        h6(
           "div",
           { className: "right" },
-          h5("button", { type: "button", className: "mv-cta", onClick: onClose }, t2("btn.cancel")),
-          h5("button", { type: "button", className: "mv-cta primary", onClick: save }, t2("btn.save"))
+          h6("button", { type: "button", className: "mv-cta", onClick: onClose }, t2("btn.cancel")),
+          h6("button", { type: "button", className: "mv-cta primary", onClick: save }, t2("btn.save"))
         )
       )
     )
@@ -9905,84 +10998,84 @@ function HealthDialog({ state, messages: t2, onClose, onCopy }) {
   ] : [];
   const runtime = report?.runtime ?? null;
   const reportPath = state?.reportPath ?? report?.reportPath ?? "";
-  const body = state?.loading ? h5(
+  const body = state?.loading ? h6(
     "div",
     { className: "mv-health-loading" },
-    h5("div", { className: "mv-spinner" }),
-    h5("p", { className: "mv-note" }, t2("health.loading"))
-  ) : state?.error ? h5("p", { className: "mv-note" }, t2("health.failed", { message: state.error })) : report ? h5(
+    h6("div", { className: "mv-spinner" }),
+    h6("p", { className: "mv-note" }, t2("health.loading"))
+  ) : state?.error ? h6("p", { className: "mv-note" }, t2("health.failed", { message: state.error })) : report ? h6(
     "div",
     { className: "mv-health-body" },
-    h5(
+    h6(
       "div",
       { className: "mv-health-rows" },
       rows.map(
-        ([key, value]) => h5(
+        ([key, value]) => h6(
           "div",
           { className: "row", key },
-          h5("span", { className: "key" }, t2(key)),
-          h5("span", { className: "value" }, value)
+          h6("span", { className: "key" }, t2(key)),
+          h6("span", { className: "value" }, value)
         )
       )
     ),
-    h5(
+    h6(
       "div",
       { className: "mv-health-section" },
-      h5("b", null, `${t2("health.issues")} · ${issues.length}`),
-      issues.length > 0 ? h5(
+      h6("b", null, `${t2("health.issues")} · ${issues.length}`),
+      issues.length > 0 ? h6(
         "ul",
         { className: "issues" },
         issues.map(
-          (issue, index) => h5(
+          (issue, index) => h6(
             "li",
             { key: `${issue.code}-${index}`, className: `lvl-${issue.level}` },
-            h5("span", { className: "badge" }, t2(`health.level.${issue.level}`)),
-            h5("code", null, issue.code),
-            h5("span", { className: "msg" }, issue.message)
+            h6("span", { className: "badge" }, t2(`health.level.${issue.level}`)),
+            h6("code", null, issue.code),
+            h6("span", { className: "msg" }, issue.message)
           )
         )
-      ) : h5("p", { className: "mv-note" }, t2("health.noIssues"))
+      ) : h6("p", { className: "mv-note" }, t2("health.noIssues"))
     ),
-    runtime ? h5(
+    runtime ? h6(
       "div",
       { className: "mv-health-section" },
-      h5("b", null, t2("health.runtime")),
-      h5(
+      h6("b", null, t2("health.runtime")),
+      h6(
         "div",
         { className: "mv-health-runtime" },
         `${t2("hud.tiles")} ${runtime.tiles ?? 0} · ${t2("hud.pending")} ${runtime.pending ?? 0} · ${t2("hud.triangles")} ${runtime.triangles ?? 0}`
       )
     ) : null,
-    h5(
+    h6(
       "div",
       { className: "mv-health-path" },
-      h5("span", { className: "key" }, t2("health.reportPath")),
-      h5("code", { title: reportPath }, reportPath || t2("health.unknown")),
-      reportPath ? h5("button", { type: "button", className: "mv-cta", onClick: onCopy }, t2("health.copy")) : null
+      h6("span", { className: "key" }, t2("health.reportPath")),
+      h6("code", { title: reportPath }, reportPath || t2("health.unknown")),
+      reportPath ? h6("button", { type: "button", className: "mv-cta", onClick: onCopy }, t2("health.copy")) : null
     )
   ) : null;
-  return h5(
+  return h6(
     "div",
     { className: "mv-modal", onPointerDown: (event) => event.target === event.currentTarget && onClose() },
-    h5(
+    h6(
       "div",
       { className: "mv-dialog mv-health", role: "dialog", "aria-modal": true },
-      h5(
+      h6(
         "header",
         null,
-        h5("b", null, state?.layer ? `${t2("health.title")} · ${state.layer}` : t2("health.title")),
-        h5("button", { type: "button", className: "mv-icon-btn", onClick: onClose, title: t2("btn.close") }, "✕")
+        h6("b", null, state?.layer ? `${t2("health.title")} · ${state.layer}` : t2("health.title")),
+        h6("button", { type: "button", className: "mv-icon-btn", onClick: onClose, title: t2("btn.close") }, "✕")
       ),
-      h5("div", { className: "body" }, body)
+      h6("div", { className: "body" }, body)
     )
   );
 }
 function PathAccessDialog({ request, busy, t: t2, onAllow, onDeny }) {
-  const denyRef = import_react7.default.useRef(null);
-  import_react7.default.useEffect(() => {
+  const denyRef = import_react10.default.useRef(null);
+  import_react10.default.useEffect(() => {
     denyRef.current?.focus?.();
   }, []);
-  import_react7.default.useEffect(() => {
+  import_react10.default.useEffect(() => {
     const onKey = (event) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -9992,41 +11085,41 @@ function PathAccessDialog({ request, busy, t: t2, onAllow, onDeny }) {
     return () => document.removeEventListener("keydown", onKey);
   }, [onDeny]);
   const action = request.request === "load" ? t2("access.request.load") : request.request === "inspect" ? t2("access.request.inspect") : t2("access.request.generic");
-  const row = (key, value) => value ? h5("div", { key, className: "row" }, h5("span", { className: "key" }, t2(key)), h5("code", { title: value }, value)) : null;
-  return h5(
+  const row = (key, value) => value ? h6("div", { key, className: "row" }, h6("span", { className: "key" }, t2(key)), h6("code", { title: value }, value)) : null;
+  return h6(
     "div",
     { className: "mv-modal", onPointerDown: (event) => event.target === event.currentTarget && !busy && onDeny() },
-    h5(
+    h6(
       "div",
       { className: "mv-dialog mv-access", role: "dialog", "aria-modal": true, "aria-labelledby": "mv-access-title" },
-      h5(
+      h6(
         "header",
         null,
-        h5("b", { id: "mv-access-title" }, `${t2("access.title")} · ${action}`),
-        h5("button", { type: "button", className: "mv-icon-btn", onClick: onDeny, disabled: busy, title: t2("btn.close") }, "✕")
+        h6("b", { id: "mv-access-title" }, `${t2("access.title")} · ${action}`),
+        h6("button", { type: "button", className: "mv-icon-btn", onClick: onDeny, disabled: busy, title: t2("btn.close") }, "✕")
       ),
-      h5(
+      h6(
         "div",
         { className: "body" },
-        h5("p", { className: "mv-note" }, t2("access.body")),
-        h5(
+        h6("p", { className: "mv-note" }, t2("access.body")),
+        h6(
           "div",
           { className: "mv-access-path" },
           row("access.path", request.path),
           row("access.dir", request.directory),
           request.resolved ? row("access.target", request.target) : null
         ),
-        request.kind === "missing" ? h5("p", { className: "mv-note" }, t2("access.missing")) : null,
-        request.resolved ? h5("p", { className: "mv-note" }, t2("access.resolved")) : null
+        request.kind === "missing" ? h6("p", { className: "mv-note" }, t2("access.missing")) : null,
+        request.resolved ? h6("p", { className: "mv-note" }, t2("access.resolved")) : null
       ),
-      h5(
+      h6(
         "div",
         { className: "footer" },
-        h5(
+        h6(
           "div",
           { className: "right" },
-          h5("button", { ref: denyRef, type: "button", className: "mv-cta", onClick: onDeny, disabled: busy }, t2("access.cancel")),
-          h5(
+          h6("button", { ref: denyRef, type: "button", className: "mv-cta", onClick: onDeny, disabled: busy }, t2("access.cancel")),
+          h6(
             "button",
             { type: "button", className: "mv-cta primary", onClick: onAllow, disabled: busy },
             busy ? t2("access.allowing") : t2("access.allow")
@@ -10038,13 +11131,13 @@ function PathAccessDialog({ request, busy, t: t2, onAllow, onDeny }) {
 }
 
 // src/client/ui/url-bar.js
-var import_react8 = __toESM(require("react"), 1);
-var h6 = import_react8.default.createElement;
+var import_react11 = __toESM(require("react"), 1);
+var h7 = import_react11.default.createElement;
 function UrlBar({ value, placeholder, submitLabel, onChange, onSubmit, onClose }) {
-  return h6(
+  return h7(
     "div",
     { className: "mv-urlbar mv-glass" },
-    h6("input", {
+    h7("input", {
       autoFocus: true,
       value,
       placeholder,
@@ -10054,12 +11147,12 @@ function UrlBar({ value, placeholder, submitLabel, onChange, onSubmit, onClose }
         if (event.key === "Escape") onClose();
       }
     }),
-    h6("button", { type: "button", onClick: onSubmit }, submitLabel)
+    h7("button", { type: "button", onClick: onSubmit }, submitLabel)
   );
 }
 
 // src/client/ui/compass.js
-var import_react9 = __toESM(require("react"), 1);
+var import_react12 = __toESM(require("react"), 1);
 
 // src/client/scene/heading.js
 function headingDegrees(heading) {
@@ -10069,7 +11162,7 @@ function headingDegrees(heading) {
 }
 
 // src/client/ui/compass.js
-var h7 = import_react9.default.createElement;
+var h8 = import_react12.default.createElement;
 var TICKS = Array.from({ length: 24 }, (_, index) => {
   const angle = index * 15 * Math.PI / 180;
   const major = index % 6 === 0;
@@ -10085,9 +11178,9 @@ var TICKS = Array.from({ length: 24 }, (_, index) => {
   };
 });
 function Compass({ getViewer, t: t2 }) {
-  const needleRef = import_react9.default.useRef(null);
-  const viewerRef = import_react9.default.useRef(null);
-  import_react9.default.useEffect(() => {
+  const needleRef = import_react12.default.useRef(null);
+  const viewerRef = import_react12.default.useRef(null);
+  import_react12.default.useEffect(() => {
     const viewer = getViewer?.();
     viewerRef.current = viewer;
     if (!viewer) return void 0;
@@ -10116,7 +11209,7 @@ function Compass({ getViewer, t: t2 }) {
       duration: 0.5
     });
   };
-  return h7(
+  return h8(
     "button",
     {
       type: "button",
@@ -10125,13 +11218,13 @@ function Compass({ getViewer, t: t2 }) {
       "aria-label": t2("compass.reset"),
       onClick: resetNorth
     },
-    h7(
+    h8(
       "svg",
       { viewBox: "0 0 56 56", width: 56, height: 56, "aria-hidden": true },
-      h7("circle", { cx: 28, cy: 28, r: 26, fill: "none", stroke: "currentColor", strokeWidth: 0.8, opacity: 0.4 }),
-      h7("circle", { cx: 28, cy: 28, r: 20.8, fill: "none", stroke: "currentColor", strokeWidth: 0.55, opacity: 0.28 }),
+      h8("circle", { cx: 28, cy: 28, r: 26, fill: "none", stroke: "currentColor", strokeWidth: 0.8, opacity: 0.4 }),
+      h8("circle", { cx: 28, cy: 28, r: 20.8, fill: "none", stroke: "currentColor", strokeWidth: 0.55, opacity: 0.28 }),
       ...TICKS.map(
-        (tick) => h7("line", {
+        (tick) => h8("line", {
           key: tick.key,
           x1: tick.x1,
           y1: tick.y1,
@@ -10142,27 +11235,27 @@ function Compass({ getViewer, t: t2 }) {
           opacity: tick.opacity
         })
       ),
-      h7("text", { x: 28, y: 10.6, textAnchor: "middle", fontSize: 7, fontWeight: 700, fill: "var(--mv-accent)" }, "N"),
-      h7("text", { x: 46.8, y: 30.4, textAnchor: "middle", fontSize: 6, fontWeight: 600, fill: "currentColor", opacity: 0.66 }, "E"),
-      h7("text", { x: 28, y: 49.8, textAnchor: "middle", fontSize: 6, fontWeight: 600, fill: "currentColor", opacity: 0.66 }, "S"),
-      h7("text", { x: 9.2, y: 30.4, textAnchor: "middle", fontSize: 6, fontWeight: 600, fill: "currentColor", opacity: 0.66 }, "W"),
-      h7(
+      h8("text", { x: 28, y: 10.6, textAnchor: "middle", fontSize: 7, fontWeight: 700, fill: "var(--mv-accent)" }, "N"),
+      h8("text", { x: 46.8, y: 30.4, textAnchor: "middle", fontSize: 6, fontWeight: 600, fill: "currentColor", opacity: 0.66 }, "E"),
+      h8("text", { x: 28, y: 49.8, textAnchor: "middle", fontSize: 6, fontWeight: 600, fill: "currentColor", opacity: 0.66 }, "S"),
+      h8("text", { x: 9.2, y: 30.4, textAnchor: "middle", fontSize: 6, fontWeight: 600, fill: "currentColor", opacity: 0.66 }, "W"),
+      h8(
         "g",
         { ref: needleRef, className: "mv-compass-rose" },
-        h7("path", { d: "M28 13 32.2 28 28 26.2 23.8 28Z", fill: "#e5484d" }),
-        h7("path", { d: "M28 43 23.8 28 28 29.8 32.2 28Z", fill: "currentColor", opacity: 0.52 }),
-        h7("circle", { cx: 28, cy: 28, r: 2.1, fill: "var(--mv-glass-strong, #fff)", stroke: "currentColor", strokeWidth: 0.6, opacity: 0.95 })
+        h8("path", { d: "M28 13 32.2 28 28 26.2 23.8 28Z", fill: "#e5484d" }),
+        h8("path", { d: "M28 43 23.8 28 28 29.8 32.2 28Z", fill: "currentColor", opacity: 0.52 }),
+        h8("circle", { cx: 28, cy: 28, r: 2.1, fill: "var(--mv-glass-strong, #fff)", stroke: "currentColor", strokeWidth: 0.6, opacity: 0.95 })
       )
     )
   );
 }
 
 // src/client/ui/hud.js
-var import_react10 = __toESM(require("react"), 1);
-var h8 = import_react10.default.createElement;
+var import_react13 = __toESM(require("react"), 1);
+var h9 = import_react13.default.createElement;
 function StatusHud({ fps, stats, viewerRef, cesiumRef, labels, readoutRef, detailed = false }) {
-  const cursorRef = import_react10.default.useRef(null);
-  import_react10.default.useEffect(() => {
+  const cursorRef = import_react13.default.useRef(null);
+  import_react13.default.useEffect(() => {
     const viewer = viewerRef.current;
     const Cesium = cesiumRef.current;
     if (!viewer || !Cesium) return void 0;
@@ -10241,39 +11334,39 @@ function StatusHud({ fps, stats, viewerRef, cesiumRef, labels, readoutRef, detai
       if (readoutRef) readoutRef.current = null;
     };
   }, []);
-  return h8(
+  return h9(
     "div",
     { className: "mv-hud mv-glass" },
-    h8(
+    h9(
       "div",
       { className: "row mv-hud-primary" },
       // fps is null while the scene is idle (no render pass for 2 s); a dash is
       // honest, a 0 would suggest the scene renders nothing while idling.
-      h8("span", { className: "mv-hud-fps", title: t("hud.fpsTitle") }, "FPS ", h8("b", null, fps === null ? "—" : fps)),
-      h8("span", { className: "mv-hud-cursor" }, `${labels.pointer} `, h8("b", { ref: cursorRef }, t("hud.empty"))),
-      h8("span", { className: "mv-hud-camera" }, `${labels.camera} `, h8("b", null, stats.height)),
-      detailed ? h8("span", { className: "mv-hud-heading" }, `${labels.heading} `, h8("b", null, `${stats.heading} / ${stats.pitch}`)) : null
+      h9("span", { className: "mv-hud-fps", title: t("hud.fpsTitle") }, "FPS ", h9("b", null, fps === null ? "—" : fps)),
+      h9("span", { className: "mv-hud-cursor" }, `${labels.pointer} `, h9("b", { ref: cursorRef }, t("hud.empty"))),
+      h9("span", { className: "mv-hud-camera" }, `${labels.camera} `, h9("b", null, stats.height)),
+      detailed ? h9("span", { className: "mv-hud-heading" }, `${labels.heading} `, h9("b", null, `${stats.heading} / ${stats.pitch}`)) : null
     ),
     detailed ? (stats.layers ?? []).map(
-      (row) => h8(
+      (row) => h9(
         "div",
         { key: row.id, className: "row mv-hud-layer" },
-        h8("b", null, row.name),
-        h8("span", null, `${labels.tiles} `, h8("b", null, formatCount(row.tiles))),
-        h8("span", null, `${labels.pending} `, h8("b", null, formatCount(row.pending))),
-        h8("span", null, `${labels.triangles} `, h8("b", null, formatCount(row.triangles))),
-        h8("span", null, `${labels.cache} `, h8("b", null, formatBytes(row.memory)))
+        h9("b", null, row.name),
+        h9("span", null, `${labels.tiles} `, h9("b", null, formatCount(row.tiles))),
+        h9("span", null, `${labels.pending} `, h9("b", null, formatCount(row.pending))),
+        h9("span", null, `${labels.triangles} `, h9("b", null, formatCount(row.triangles))),
+        h9("span", null, `${labels.cache} `, h9("b", null, formatBytes(row.memory)))
       )
     ) : null
   );
 }
 
 // src/client/ui/toolbar-quick.js
-var import_react11 = __toESM(require("react"), 1);
-var h9 = import_react11.default.createElement;
+var import_react14 = __toESM(require("react"), 1);
+var h10 = import_react14.default.createElement;
 function ToolbarQuick({ t: t2, showLayers, showTools, onToggleLayers, onToggleTools, button }) {
-  return h9(
-    import_react11.default.Fragment,
+  return h10(
+    import_react14.default.Fragment,
     null,
     button(t2("btn.tools"), onToggleTools, showTools, void 0, showTools ? t2("btn.toolsHide") : t2("btn.toolsShow")),
     button(
@@ -10289,30 +11382,30 @@ function ToolbarQuick({ t: t2, showLayers, showTools, onToggleLayers, onToggleTo
 }
 
 // src/client/ui/toolbar-menus.js
-var import_react13 = __toESM(require("react"), 1);
+var import_react16 = __toESM(require("react"), 1);
 
 // src/client/ui/menu-item.js
-var import_react12 = __toESM(require("react"), 1);
-var h10 = import_react12.default.createElement;
+var import_react15 = __toESM(require("react"), 1);
+var h11 = import_react15.default.createElement;
 function MenuItem({ onClick, children, active, title }) {
-  return h10(
+  return h11(
     "button",
     { type: "button", className: `mv-menu-item${active ? " on" : ""}`, onClick, title },
     children,
-    active ? h10("span", { className: "check", "aria-hidden": true }, "✓") : null
+    active ? h11("span", { className: "check", "aria-hidden": true }, "✓") : null
   );
 }
 
 // src/client/ui/toolbar-menus.js
-var h11 = import_react13.default.createElement;
+var h12 = import_react16.default.createElement;
 function ToolbarMenus({ t: t2, themeMode, resolvedDark, openMenu, setOpenMenu, setTheme, setSettingsOpen }) {
-  return h11(
-    import_react13.default.Fragment,
+  return h12(
+    import_react16.default.Fragment,
     null,
-    h11(
+    h12(
       "div",
       { key: "appearance", className: "mv-menu" },
-      h11(
+      h12(
         "button",
         {
           type: "button",
@@ -10321,9 +11414,9 @@ function ToolbarMenus({ t: t2, themeMode, resolvedDark, openMenu, setOpenMenu, s
           "aria-haspopup": "menu",
           onClick: () => setOpenMenu(openMenu === "appearance" ? null : "appearance")
         },
-        h11(ThemeIcon, { mode: resolvedDark ? "dark" : "light" })
+        h12(ThemeIcon, { mode: resolvedDark ? "dark" : "light" })
       ),
-      openMenu === "appearance" ? h11(
+      openMenu === "appearance" ? h12(
         "div",
         { className: "mv-menu-panel mv-glass" },
         [
@@ -10331,7 +11424,7 @@ function ToolbarMenus({ t: t2, themeMode, resolvedDark, openMenu, setOpenMenu, s
           ["light", "theme.light"],
           ["dark", "theme.dark"]
         ].map(
-          ([mode, label]) => h11(
+          ([mode, label]) => h12(
             MenuItem,
             {
               key: mode,
@@ -10343,7 +11436,7 @@ function ToolbarMenus({ t: t2, themeMode, resolvedDark, openMenu, setOpenMenu, s
         )
       ) : null
     ),
-    h11(
+    h12(
       "button",
       {
         key: "settings",
@@ -10352,14 +11445,14 @@ function ToolbarMenus({ t: t2, themeMode, resolvedDark, openMenu, setOpenMenu, s
         title: t2("btn.settings"),
         onClick: () => setSettingsOpen(true)
       },
-      h11(
+      h12(
         "svg",
         { viewBox: "0 0 24 24", width: 16, height: 16, "aria-hidden": true, style: { display: "block" } },
-        h11(
+        h12(
           "g",
           { stroke: "currentColor", strokeWidth: 1.7, fill: "none", strokeLinecap: "round" },
-          h11("circle", { cx: 12, cy: 12, r: 3.2 }),
-          h11("path", {
+          h12("circle", { cx: 12, cy: 12, r: 3.2 }),
+          h12("path", {
             d: "M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.6 1.6 0 0 0-1.4 1z"
           })
         )
@@ -10368,17 +11461,50 @@ function ToolbarMenus({ t: t2, themeMode, resolvedDark, openMenu, setOpenMenu, s
   );
 }
 
+// src/client/ui/extension-slots.js
+var import_react17 = __toESM(require("react"), 1);
+var h13 = import_react17.default.createElement;
+function renderOverlayRows(rows, props) {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  return h13(
+    "div",
+    { className: "mv-ext-overlay" },
+    ...rows.map((row) => h13(row.component, { key: row.id, ...props }))
+  );
+}
+function renderToolsSections(rows, props) {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  return h13(
+    import_react17.default.Fragment,
+    null,
+    ...rows.map(
+      (row) => h13(
+        "section",
+        { key: row.id, className: "mv-tool-group mv-ext-tool-group" },
+        h13("h3", { className: "mv-group-title" }, row.title ?? ""),
+        h13("div", { className: "mv-tool-group-body" }, h13(row.component, { ...props }))
+      )
+    )
+  );
+}
+function CanvasOverlayHost({ surfaceId = null, sessionId = null, docked = false, t: t2 }) {
+  return renderOverlayRows(useRegisteredOverlays(), { surfaceId, sessionId, docked, t: t2 });
+}
+function ToolsExtensionHost({ surfaceId = null, sessionId = null, docked = false, t: t2 }) {
+  return renderToolsSections(useRegisteredToolsSections(), { surfaceId, sessionId, docked, t: t2 });
+}
+
 // src/client/ui/right-stack.js
-var import_react23 = __toESM(require("react"), 1);
+var import_react27 = __toESM(require("react"), 1);
 
 // src/client/ui/layers-panel.js
-var import_react17 = __toESM(require("react"), 1);
+var import_react21 = __toESM(require("react"), 1);
 
 // src/client/ui/layers-3d.js
-var import_react15 = __toESM(require("react"), 1);
+var import_react19 = __toESM(require("react"), 1);
 
 // src/client/ui/layer-row.js
-var import_react14 = __toESM(require("react"), 1);
+var import_react18 = __toESM(require("react"), 1);
 
 // src/client/ui/workbench-wiring.js
 function toggleShaderPreset(form, preset) {
@@ -10623,12 +11749,12 @@ function messageOf(error) {
 }
 
 // src/client/ui/layer-row.js
-var h12 = import_react14.default.createElement;
+var h14 = import_react18.default.createElement;
 function LayerRow({ t: t2, layer, shader, onFlyLayer, onToggleLayer, onInspectLayer, onRemoveLayer, onEditShader, onShowSceneDetails }) {
   const stop = (event) => event.stopPropagation();
   const summary = shader ? shaderEntrySummary(t2, shader) : "";
   const openShader = () => onEditShader(layer, shader);
-  return h12(
+  return h14(
     "div",
     {
       className: `mv-layer${layer.visible ? "" : " off"}${shader ? " has-shader" : ""}`,
@@ -10646,8 +11772,8 @@ function LayerRow({ t: t2, layer, shader, onFlyLayer, onToggleLayer, onInspectLa
         }
       } : {}
     },
-    layer.georefIssue ? h12("span", { className: "mv-warn", title: t2("layers.georefWarning"), "aria-label": t2("layers.georefWarning") }, "⚠") : null,
-    h12(
+    layer.georefIssue ? h14("span", { className: "mv-warn", title: t2("layers.georefWarning"), "aria-label": t2("layers.georefWarning") }, "⚠") : null,
+    h14(
       "span",
       {
         className: "name",
@@ -10659,7 +11785,7 @@ function LayerRow({ t: t2, layer, shader, onFlyLayer, onToggleLayer, onInspectLa
       },
       layer.name
     ),
-    shader ? h12(
+    shader ? h14(
       "button",
       {
         type: "button",
@@ -10673,7 +11799,7 @@ function LayerRow({ t: t2, layer, shader, onFlyLayer, onToggleLayer, onInspectLa
       },
       "✦"
     ) : null,
-    h12(
+    h14(
       "button",
       {
         type: "button",
@@ -10685,21 +11811,21 @@ function LayerRow({ t: t2, layer, shader, onFlyLayer, onToggleLayer, onInspectLa
           onToggleLayer(layer.id);
         }
       },
-      h12(EyeIcon, { size: 15, off: !layer.visible })
+      h14(EyeIcon, { size: 15, off: !layer.visible })
     ),
-    h12("button", { type: "button", className: "mv-icon-btn", title: t2("sceneDetails.openLayerHint"), "aria-label": t2("sceneDetails.openLayerHint"), onClick: (event) => {
+    h14("button", { type: "button", className: "mv-icon-btn", title: t2("sceneDetails.openLayerHint"), "aria-label": t2("sceneDetails.openLayerHint"), onClick: (event) => {
       stop(event);
       onShowSceneDetails?.(layer.id);
     } }, "ⓘ"),
-    h12("button", { type: "button", className: "mv-icon-btn", title: t2("btn.flyTo"), "aria-label": t2("btn.flyTo"), onClick: (event) => {
+    h14("button", { type: "button", className: "mv-icon-btn", title: t2("btn.flyTo"), "aria-label": t2("btn.flyTo"), onClick: (event) => {
       stop(event);
       onFlyLayer(layer.id);
     } }, "⌖"),
-    h12("button", { type: "button", className: "mv-icon-btn", title: t2("btn.health"), "aria-label": t2("btn.health"), onClick: (event) => {
+    h14("button", { type: "button", className: "mv-icon-btn", title: t2("btn.health"), "aria-label": t2("btn.health"), onClick: (event) => {
       stop(event);
       onInspectLayer(layer.id);
     } }, "⌕"),
-    h12("button", { type: "button", className: "mv-icon-btn", title: t2("btn.delete"), "aria-label": t2("btn.delete"), onClick: (event) => {
+    h14("button", { type: "button", className: "mv-icon-btn", title: t2("btn.delete"), "aria-label": t2("btn.delete"), onClick: (event) => {
       stop(event);
       onRemoveLayer(layer.id);
     } }, "✕")
@@ -10707,7 +11833,7 @@ function LayerRow({ t: t2, layer, shader, onFlyLayer, onToggleLayer, onInspectLa
 }
 
 // src/client/ui/layers-3d.js
-var h13 = import_react15.default.createElement;
+var h15 = import_react19.default.createElement;
 function Layers3D({
   t: t2,
   config,
@@ -10726,39 +11852,39 @@ function Layers3D({
   onEditLayerShader,
   onShowSceneDetails
 }) {
-  const radioRow = (key, label, active, onClick) => h13(
+  const radioRow = (key, label, active, onClick) => h15(
     "button",
     { key, type: "button", className: `mv-layer mv-choice${active ? " on" : ""}`, "aria-pressed": active, onClick },
-    h13("span", { className: "name" }, label),
-    h13("span", { className: "tick", "aria-hidden": true }, active ? "✓" : "")
+    h15("span", { className: "name" }, label),
+    h15("span", { className: "tick", "aria-hidden": true }, active ? "✓" : "")
   );
   const shaderFor = (layer) => (shaderActive ?? []).find(
     (entry) => entry.layerId === layer.id || entry.layerId === void 0 && entry.layer === layer.name
   ) ?? null;
-  return h13(
+  return h15(
     "div",
     { key: "list-3d", className: "mv-layer-list" },
     // ---- L1 terrain -----------------------------------------------------------
-    h13("div", { key: "g1", className: "mv-group" }, h13("div", { className: "mv-group-title" }, t2("layers.terrain"))),
+    h15("div", { key: "g1", className: "mv-group" }, h15("div", { className: "mv-group-title" }, t2("layers.terrain"))),
     radioRow("t-off", t2("menu.terrainOff"), terrainActive === null, () => onSelectTerrain(null)),
     ...(config?.terrain ?? []).map(
       (source) => radioRow(`t-${source.id}`, source.name, settings?.terrain === source.id, () => onSelectTerrain(source.id))
     ),
-    terrainError ? h13(
+    terrainError ? h15(
       "div",
       { key: "terrain-error", className: "mv-none mv-terrain-error" },
-      h13("span", null, terrainError),
-      h13("button", { type: "button", className: "mv-icon-btn", title: t2("terrain.retry"), "aria-label": t2("terrain.retry"), onClick: onRetryTerrain }, "↻")
+      h15("span", null, terrainError),
+      h15("button", { type: "button", className: "mv-icon-btn", title: t2("terrain.retry"), "aria-label": t2("terrain.retry"), onClick: onRetryTerrain }, "↻")
     ) : null,
     // ---- 3D content -----------------------------------------------------------
-    h13(
+    h15(
       "div",
       { key: "g6", className: "mv-group" },
-      h13("div", { className: "mv-group-title" }, `${t2("layers.content")} · ${layers.length}`),
-      layers.length > 0 ? h13("button", { type: "button", className: "mv-cta", onClick: onFrameAll }, t2("layers.frameAll")) : null
+      h15("div", { className: "mv-group-title" }, `${t2("layers.content")} · ${layers.length}`),
+      layers.length > 0 ? h15("button", { type: "button", className: "mv-cta", onClick: onFrameAll }, t2("layers.frameAll")) : null
     ),
-    layers.length === 0 ? h13("div", { key: "no-3d", className: "mv-none" }, t2("layers.contentEmpty")) : layers.map(
-      (layer) => h13(LayerRow, {
+    layers.length === 0 ? h15("div", { key: "no-3d", className: "mv-none" }, t2("layers.contentEmpty")) : layers.map(
+      (layer) => h15(LayerRow, {
         key: layer.id,
         t: t2,
         layer,
@@ -10775,7 +11901,7 @@ function Layers3D({
 }
 
 // src/client/ui/layers-map.js
-var import_react16 = __toESM(require("react"), 1);
+var import_react20 = __toESM(require("react"), 1);
 
 // src/client/scene/vector-errors.js
 function vectorError(message2) {
@@ -11322,7 +12448,7 @@ function isVectorDrag(dataTransfer) {
 }
 
 // src/client/ui/layers-map.js
-var h14 = import_react16.default.createElement;
+var h16 = import_react20.default.createElement;
 var OVERLAY_TYPES2 = ["wms", "xyz", "arcgis"];
 function LayersMap({
   t: t2,
@@ -11340,20 +12466,20 @@ function LayersMap({
   onRemoveAgentOverlay,
   onImportVector
 }) {
-  const [adding, setAdding] = import_react16.default.useState(false);
-  const [draft, setDraft] = import_react16.default.useState({ type: "wms", name: "", url: "", layers: "", opacity: 0.7 });
-  const [error, setError] = import_react16.default.useState("");
-  const [vectorError2, setVectorError] = import_react16.default.useState("");
-  const fileRef = import_react16.default.useRef(null);
+  const [adding, setAdding] = import_react20.default.useState(false);
+  const [draft, setDraft] = import_react20.default.useState({ type: "wms", name: "", url: "", layers: "", opacity: 0.7 });
+  const [error, setError] = import_react20.default.useState("");
+  const [vectorError2, setVectorError] = import_react20.default.useState("");
+  const fileRef = import_react20.default.useRef(null);
   const overlays = Array.isArray(config?.rasterOverlays) ? config.rasterOverlays : [];
   const drawn = annotations?.drawn_features ?? 0;
   const measured = annotations?.measured_points ?? 0;
-  const field = (label, input) => h14("div", { className: "mv-field" }, h14("label", null, label), input);
-  const radioRow = (key, label, active, onClick) => h14(
+  const field = (label, input) => h16("div", { className: "mv-field" }, h16("label", null, label), input);
+  const radioRow = (key, label, active, onClick) => h16(
     "button",
     { key, type: "button", className: `mv-layer mv-choice${active ? " on" : ""}`, "aria-pressed": active, onClick },
-    h14("span", { className: "name" }, label),
-    h14("span", { className: "tick", "aria-hidden": true }, active ? "✓" : "")
+    h16("span", { className: "name" }, label),
+    h16("span", { className: "tick", "aria-hidden": true }, active ? "✓" : "")
   );
   const submitDraft = () => {
     const next = normalizeOverlayDraft(draft);
@@ -11366,39 +12492,39 @@ function LayersMap({
     setError("");
     setDraft({ type: "wms", name: "", url: "", layers: "", opacity: 0.7 });
   };
-  return h14(
+  return h16(
     "div",
     { key: "list-map", className: "mv-layer-list" },
     // ---- L2 imagery basemap ---------------------------------------------------
-    h14("div", { key: "g2", className: "mv-group" }, h14("div", { className: "mv-group-title" }, t2("layers.imagery"))),
+    h16("div", { key: "g2", className: "mv-group" }, h16("div", { className: "mv-group-title" }, t2("layers.imagery"))),
     radioRow("i-off", t2("menu.none"), settings?.imagery == null, () => onSelectImagery(null)),
     ...(config?.imagery ?? []).map(
       (source) => radioRow(`i-${source.id}`, source.name, settings?.imagery === source.id, () => onSelectImagery(source.id))
     ),
     // ---- L3 raster overlays ---------------------------------------------------
-    h14(
+    h16(
       "div",
       { key: "g3", className: "mv-group" },
-      h14("div", { className: "mv-group-title" }, `${t2("layers.raster")}${overlays.length ? ` · ${overlays.length}` : ""}`),
-      h14("button", { type: "button", className: "mv-cta", onClick: () => setAdding((value) => !value) }, adding ? t2("layers.overlayCancel") : t2("layers.addOverlay"))
+      h16("div", { className: "mv-group-title" }, `${t2("layers.raster")}${overlays.length ? ` · ${overlays.length}` : ""}`),
+      h16("button", { type: "button", className: "mv-cta", onClick: () => setAdding((value) => !value) }, adding ? t2("layers.overlayCancel") : t2("layers.addOverlay"))
     ),
-    adding ? h14(
+    adding ? h16(
       "div",
       { key: "add-form", className: "mv-overlay-form" },
       field(
         t2("layers.overlayType"),
-        h14(
+        h16(
           "select",
           { value: draft.type, onChange: (event) => setDraft((current) => ({ ...current, type: event.target.value })) },
-          OVERLAY_TYPES2.map((type) => h14("option", { key: type, value: type }, type.toUpperCase()))
+          OVERLAY_TYPES2.map((type) => h16("option", { key: type, value: type }, type.toUpperCase()))
         )
       ),
-      field(t2("layers.overlayName"), h14("input", { value: draft.name, onChange: (event) => setDraft((current) => ({ ...current, name: event.target.value })) })),
-      field(t2("layers.overlayUrl"), h14("input", { value: draft.url, placeholder: "https://…", onChange: (event) => setDraft((current) => ({ ...current, url: event.target.value })) })),
-      draft.type === "wms" ? field(t2("layers.overlayLayers"), h14("input", { value: draft.layers, placeholder: "flood:risk", onChange: (event) => setDraft((current) => ({ ...current, layers: event.target.value })) })) : null,
+      field(t2("layers.overlayName"), h16("input", { value: draft.name, onChange: (event) => setDraft((current) => ({ ...current, name: event.target.value })) })),
+      field(t2("layers.overlayUrl"), h16("input", { value: draft.url, placeholder: "https://…", onChange: (event) => setDraft((current) => ({ ...current, url: event.target.value })) })),
+      draft.type === "wms" ? field(t2("layers.overlayLayers"), h16("input", { value: draft.layers, placeholder: "flood:risk", onChange: (event) => setDraft((current) => ({ ...current, layers: event.target.value })) })) : null,
       field(
         t2("layers.overlayOpacity"),
-        h14("input", {
+        h16("input", {
           type: "range",
           min: 0,
           max: 100,
@@ -11406,15 +12532,15 @@ function LayersMap({
           onChange: (event) => setDraft((current) => ({ ...current, opacity: Number(event.target.value) / 100 }))
         })
       ),
-      error ? h14("p", { className: "mv-note" }, error) : null,
-      h14("button", { type: "button", className: "mv-cta primary", onClick: submitDraft }, t2("layers.overlayAdd"))
+      error ? h16("p", { className: "mv-note" }, error) : null,
+      h16("button", { type: "button", className: "mv-cta primary", onClick: submitDraft }, t2("layers.overlayAdd"))
     ) : null,
-    overlays.length === 0 && !adding ? h14("div", { key: "no-overlay", className: "mv-none" }, t2("layers.emptyRaster")) : overlays.map(
-      (overlay, index) => h14(
+    overlays.length === 0 && !adding ? h16("div", { key: "no-overlay", className: "mv-none" }, t2("layers.emptyRaster")) : overlays.map(
+      (overlay, index) => h16(
         "div",
         { key: overlay.id, className: `mv-layer mv-overlay-row${overlay.visible === false ? " off" : ""}` },
-        h14("span", { className: "name", title: overlay.url }, overlay.name),
-        h14("input", {
+        h16("span", { className: "name", title: overlay.url }, overlay.name),
+        h16("input", {
           className: "mv-opacity",
           type: "range",
           min: 0,
@@ -11424,7 +12550,7 @@ function LayersMap({
           value: Math.round((overlay.opacity ?? 1) * 100),
           onChange: (event) => onOverlayOpacity(overlay.id, Number(event.target.value) / 100)
         }),
-        h14(
+        h16(
           "button",
           {
             type: "button",
@@ -11433,21 +12559,21 @@ function LayersMap({
             "aria-label": overlay.visible === false ? t2("btn.visible") : t2("btn.hidden"),
             onClick: () => onOverlayVisible(overlay.id, overlay.visible === false)
           },
-          h14(EyeIcon, { size: 15, off: overlay.visible === false })
+          h16(EyeIcon, { size: 15, off: overlay.visible === false })
         ),
-        h14("button", { type: "button", className: "mv-icon-btn", title: t2("layers.overlayDown"), "aria-label": t2("layers.overlayDown"), disabled: index === 0, onClick: () => onOverlayMove(overlay.id, -1) }, "↑"),
-        h14("button", { type: "button", className: "mv-icon-btn", title: t2("layers.overlayUp"), "aria-label": t2("layers.overlayUp"), disabled: index === overlays.length - 1, onClick: () => onOverlayMove(overlay.id, 1) }, "↓"),
-        h14("button", { type: "button", className: "mv-icon-btn", title: t2("layers.overlayRemove"), "aria-label": t2("layers.overlayRemove"), onClick: () => onOverlayRemove(overlay.id) }, "✕")
+        h16("button", { type: "button", className: "mv-icon-btn", title: t2("layers.overlayDown"), "aria-label": t2("layers.overlayDown"), disabled: index === 0, onClick: () => onOverlayMove(overlay.id, -1) }, "↑"),
+        h16("button", { type: "button", className: "mv-icon-btn", title: t2("layers.overlayUp"), "aria-label": t2("layers.overlayUp"), disabled: index === overlays.length - 1, onClick: () => onOverlayMove(overlay.id, 1) }, "↓"),
+        h16("button", { type: "button", className: "mv-icon-btn", title: t2("layers.overlayRemove"), "aria-label": t2("layers.overlayRemove"), onClick: () => onOverlayRemove(overlay.id) }, "✕")
       )
     ),
     // ---- L4 vector overlays (2D data, not a 3D layer) --------------------------
-    h14(
+    h16(
       "div",
       { key: "g4", className: "mv-group" },
-      h14("div", { className: "mv-group-title" }, t2("layers.vector")),
-      h14("button", { type: "button", className: "mv-cta", onClick: () => fileRef.current?.click() }, t2("layers.importVector"))
+      h16("div", { className: "mv-group-title" }, t2("layers.vector")),
+      h16("button", { type: "button", className: "mv-cta", onClick: () => fileRef.current?.click() }, t2("layers.importVector"))
     ),
-    h14("input", {
+    h16("input", {
       key: "import-vector-input",
       ref: fileRef,
       type: "file",
@@ -11470,19 +12596,19 @@ function LayersMap({
         })();
       }
     }),
-    vectorError2 !== "" ? h14("p", { key: "vector-error", className: "mv-note" }, vectorError2) : null,
-    h14(
+    vectorError2 !== "" ? h16("p", { key: "vector-error", className: "mv-note" }, vectorError2) : null,
+    h16(
       "div",
       { key: "vector-row", className: "mv-layer" },
-      h14("span", { className: "name" }, `${t2("layers.vectorDrawn")} ${drawn} · ${t2("layers.vectorMeasured")} ${measured}`),
-      h14("button", { type: "button", className: "mv-icon-btn", title: t2("tool.clear"), "aria-label": t2("tool.clear"), onClick: onClearVector }, "✕")
+      h16("span", { className: "name" }, `${t2("layers.vectorDrawn")} ${drawn} · ${t2("layers.vectorMeasured")} ${measured}`),
+      h16("button", { type: "button", className: "mv-icon-btn", title: t2("tool.clear"), "aria-label": t2("tool.clear"), onClick: onClearVector }, "✕")
     ),
     ...(Array.isArray(agentOverlays) ? agentOverlays : []).map(
-      (row) => h14(
+      (row) => h16(
         "div",
         { key: row.id, className: "mv-layer" },
-        h14("span", { className: "name", title: row.detail }, `${row.label} · ${row.detail}`),
-        h14(
+        h16("span", { className: "name", title: row.detail }, `${row.label} · ${row.detail}`),
+        h16(
           "button",
           { type: "button", className: "mv-icon-btn", title: t2("layers.vectorRemove"), "aria-label": t2("layers.vectorRemove"), onClick: () => onRemoveAgentOverlay(row.kind, row.index) },
           "✕"
@@ -11493,7 +12619,7 @@ function LayersMap({
 }
 
 // src/client/ui/layers-panel.js
-var h15 = import_react17.default.createElement;
+var h17 = import_react21.default.createElement;
 var nextTabsId = 0;
 function LayersPanel({
   t: t2,
@@ -11524,10 +12650,10 @@ function LayersPanel({
   onImportVector,
   onShowSceneDetails
 }) {
-  const [tab, setTab] = import_react17.default.useState("3d");
+  const [tab, setTab] = import_react21.default.useState("3d");
   const resize = usePanelResize({ storageKey: "layers", initialHeight: null, minHeight: 120, maxHeight: 620 });
-  const tabsId = import_react17.default.useMemo(() => `mv-data-${++nextTabsId}`, []);
-  const tabsRef = import_react17.default.useRef(null);
+  const tabsId = import_react21.default.useMemo(() => `mv-data-${++nextTabsId}`, []);
+  const tabsRef = import_react21.default.useRef(null);
   const onTabKey = (event) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
@@ -11537,43 +12663,43 @@ function LayersPanel({
   };
   const sourceName = (list, id) => list?.find((item) => item.id === id)?.name ?? null;
   const terrainActive = sourceName(config?.terrain, settings?.terrain);
-  return h15(
+  return h17(
     "div",
     { className: "mv-layers mv-glass", ref: resize.ref, style: resize.style },
-    h15(
+    h17(
       "header",
       null,
-      h15("span", null, t2("layers.title")),
-      h15(
+      h17("span", null, t2("layers.title")),
+      h17(
         "div",
         { className: "mv-head-actions" },
-        h15(
+        h17(
           "button",
           { type: "button", className: "mv-icon-btn", title: t2("sceneDetails.openHint"), "aria-label": t2("sceneDetails.openHint"), onClick: () => onShowSceneDetails?.() },
           "ⓘ"
         ),
-        h15(
+        h17(
           "button",
           { type: "button", className: "mv-icon-btn", title: t2("layers.collapse"), "aria-label": t2("layers.collapse"), onClick: onCollapse },
           "✕"
         )
       )
     ),
-    h15(
+    h17(
       "div",
       { key: "layer-tabs", ref: tabsRef, className: "mv-layer-tabs", role: "tablist", "aria-label": t2("layers.title"), onKeyDown: onTabKey },
-      h15(
+      h17(
         "button",
         { type: "button", id: `${tabsId}-3d`, "data-tab": "3d", role: "tab", tabIndex: tab === "3d" ? 0 : -1, "aria-controls": `${tabsId}-panel`, "aria-selected": tab === "3d", className: `mv-layer-tab${tab === "3d" ? " on" : ""}`, onClick: () => setTab("3d") },
         `${t2("layers.tab.3d")}${layers.length ? ` · ${layers.length}` : ""}`
       ),
-      h15(
+      h17(
         "button",
         { type: "button", id: `${tabsId}-map`, "data-tab": "map", role: "tab", tabIndex: tab === "map" ? 0 : -1, "aria-controls": `${tabsId}-panel`, "aria-selected": tab === "map", className: `mv-layer-tab${tab === "map" ? " on" : ""}`, onClick: () => setTab("map") },
         t2("layers.tab.map")
       )
     ),
-    h15("div", { id: `${tabsId}-panel`, role: "tabpanel", "aria-labelledby": `${tabsId}-${tab}`, className: "mv-data-panel" }, tab === "3d" ? h15(Layers3D, {
+    h17("div", { id: `${tabsId}-panel`, role: "tabpanel", "aria-labelledby": `${tabsId}-${tab}`, className: "mv-data-panel" }, tab === "3d" ? h17(Layers3D, {
       t: t2,
       config,
       settings,
@@ -11590,7 +12716,7 @@ function LayersPanel({
       shaderActive,
       onEditLayerShader,
       onShowSceneDetails
-    }) : h15(LayersMap, {
+    }) : h17(LayersMap, {
       t: t2,
       config,
       settings,
@@ -11606,7 +12732,7 @@ function LayersPanel({
       onRemoveAgentOverlay,
       onImportVector
     })),
-    h15(ResizeHandle, {
+    h17(ResizeHandle, {
       axis: "height",
       edge: "bottom",
       label: t2("resize.height"),
@@ -11618,10 +12744,10 @@ function LayersPanel({
 }
 
 // src/client/ui/tools-panel.js
-var import_react22 = __toESM(require("react"), 1);
+var import_react26 = __toESM(require("react"), 1);
 
 // src/client/ui/sun-timeline.js
-var import_react18 = __toESM(require("react"), 1);
+var import_react22 = __toESM(require("react"), 1);
 
 // src/client/scene/sun-timeline.js
 var SUN_NIGHT_MIN_BRIGHTNESS = 0.5;
@@ -11854,7 +12980,7 @@ function createSunTimeline({ getCesium, getViewer, getLayers }) {
 }
 
 // src/client/ui/sun-timeline.js
-var h16 = import_react18.default.createElement;
+var h18 = import_react22.default.createElement;
 var ZONE_MODES = ["scene", "browser", "utc"];
 function translate(t2, key, vars) {
   try {
@@ -11865,15 +12991,15 @@ function translate(t2, key, vars) {
   }
 }
 function SunTimeline({ t: t2, getCesium, getViewer, getLayers, onBeforeEnable, active }) {
-  const [enabled, setEnabled] = import_react18.default.useState(false);
-  const [zoneMode, setZoneMode] = import_react18.default.useState("scene");
-  const [day, setDay] = import_react18.default.useState(sunTodayInput);
-  const [minutes, setMinutes] = import_react18.default.useState(10 * 60);
-  const [shadows, setShadows] = import_react18.default.useState(true);
-  const [readout, setReadout] = import_react18.default.useState(null);
-  const [failed, setFailed] = import_react18.default.useState(null);
-  const sunRef = import_react18.default.useRef(null);
-  const layersRef = import_react18.default.useRef(getLayers);
+  const [enabled, setEnabled] = import_react22.default.useState(false);
+  const [zoneMode, setZoneMode] = import_react22.default.useState("scene");
+  const [day, setDay] = import_react22.default.useState(sunTodayInput);
+  const [minutes, setMinutes] = import_react22.default.useState(10 * 60);
+  const [shadows, setShadows] = import_react22.default.useState(true);
+  const [readout, setReadout] = import_react22.default.useState(null);
+  const [failed, setFailed] = import_react22.default.useState(null);
+  const sunRef = import_react22.default.useRef(null);
+  const layersRef = import_react22.default.useRef(getLayers);
   layersRef.current = getLayers;
   if (!sunRef.current) {
     sunRef.current = createSunTimeline({ getCesium, getViewer, getLayers: () => layersRef.current?.() });
@@ -11933,14 +13059,14 @@ function SunTimeline({ t: t2, getCesium, getViewer, getLayers, onBeforeEnable, a
     setZoneMode(next);
     if (enabled) apply2(day, minutes, shadows, next);
   };
-  import_react18.default.useEffect(() => {
+  import_react22.default.useEffect(() => {
     if (active !== false || !enabled) return;
     sunRef.current.restore();
     setEnabled(false);
     setReadout(null);
     setFailed(null);
   }, [active, enabled]);
-  import_react18.default.useEffect(
+  import_react22.default.useEffect(
     () => () => {
       sunRef.current?.restore();
     },
@@ -11957,39 +13083,39 @@ function SunTimeline({ t: t2, getCesium, getViewer, getLayers, onBeforeEnable, a
   };
   const notes = [];
   if (failed) {
-    notes.push(h16("p", { key: "failed", className: "mv-sun-note mv-sun-alert" }, failureText()));
+    notes.push(h18("p", { key: "failed", className: "mv-sun-note mv-sun-alert" }, failureText()));
   } else if (readout?.night) {
-    notes.push(h16("p", { key: "night", className: "mv-sun-note mv-sun-night" }, translate(t2, "sun.nightHint")));
+    notes.push(h18("p", { key: "night", className: "mv-sun-note mv-sun-night" }, translate(t2, "sun.nightHint")));
   }
-  notes.push(h16("p", { key: "tz", className: "mv-sun-note" }, translate(t2, "sun.timezoneHint")));
+  notes.push(h18("p", { key: "tz", className: "mv-sun-note" }, translate(t2, "sun.timezoneHint")));
   if (readout) {
-    notes.push(h16("p", { key: "sky", className: "mv-sun-note" }, translate(t2, "sun.skyHint")));
+    notes.push(h18("p", { key: "sky", className: "mv-sun-note" }, translate(t2, "sun.skyHint")));
   }
-  return h16(
+  return h18(
     "div",
     { className: "mv-sun" },
-    h16(
+    h18(
       "div",
       { className: "mv-sun-head" },
-      h16("b", null, t2("sun.title")),
-      h16(
+      h18("b", null, t2("sun.title")),
+      h18(
         "label",
         { className: "mv-sun-toggle" },
-        h16("input", { type: "checkbox", checked: enabled, onChange: (event) => toggle(event.target.checked) }),
+        h18("input", { type: "checkbox", checked: enabled, onChange: (event) => toggle(event.target.checked) }),
         t2("sun.enable")
       )
     ),
-    enabled ? h16(
-      import_react18.default.Fragment,
+    enabled ? h18(
+      import_react22.default.Fragment,
       null,
-      h16(
+      h18(
         "div",
         { className: "mv-sun-row" },
-        h16("span", null, t2("sun.date")),
-        h16("input", { type: "date", value: day, "aria-label": t2("sun.date"), onChange: (event) => changeDay(event.target.value) }),
-        h16("span", { className: "mv-sun-clock" }, sunClockLabel(minutes))
+        h18("span", null, t2("sun.date")),
+        h18("input", { type: "date", value: day, "aria-label": t2("sun.date"), onChange: (event) => changeDay(event.target.value) }),
+        h18("span", { className: "mv-sun-clock" }, sunClockLabel(minutes))
       ),
-      h16("input", {
+      h18("input", {
         className: "mv-sun-range",
         type: "range",
         min: 0,
@@ -11999,40 +13125,40 @@ function SunTimeline({ t: t2, getCesium, getViewer, getLayers, onBeforeEnable, a
         "aria-label": t2("sun.time"),
         onChange: (event) => changeMinutes(Number(event.target.value))
       }),
-      h16(
+      h18(
         "div",
         { className: "mv-sun-row" },
-        h16("span", null, t2("sun.zone")),
-        h16(
+        h18("span", null, t2("sun.zone")),
+        h18(
           "select",
           { value: zoneMode, "aria-label": t2("sun.zone"), onChange: (event) => changeZone(event.target.value) },
-          ...ZONE_MODES.map((mode) => h16("option", { key: mode, value: mode }, translate(t2, `sun.zone.${mode}`)))
+          ...ZONE_MODES.map((mode) => h18("option", { key: mode, value: mode }, translate(t2, `sun.zone.${mode}`)))
         )
       ),
-      h16("div", { className: "mv-sun-zone" }, zoneLabel),
-      h16(
+      h18("div", { className: "mv-sun-zone" }, zoneLabel),
+      h18(
         "div",
         { className: "mv-sun-readout" },
-        h16("span", null, `${t2("sun.altitude")} ${readout ? `${readout.altitude.toFixed(1)}°` : "—"}`),
-        h16("span", null, `${t2("sun.azimuth")} ${readout ? `${readout.azimuth.toFixed(1)}°` : "—"}`)
+        h18("span", null, `${t2("sun.altitude")} ${readout ? `${readout.altitude.toFixed(1)}°` : "—"}`),
+        h18("span", null, `${t2("sun.azimuth")} ${readout ? `${readout.azimuth.toFixed(1)}°` : "—"}`)
       ),
-      h16(
+      h18(
         "label",
         { className: "mv-sun-check" },
-        h16("input", { type: "checkbox", checked: shadows, onChange: (event) => changeShadows(event.target.checked) }),
+        h18("input", { type: "checkbox", checked: shadows, onChange: (event) => changeShadows(event.target.checked) }),
         t2("sun.shadows")
       ),
       notes
-    ) : h16("p", { className: "mv-none" }, t2("sun.hint"))
+    ) : h18("p", { className: "mv-none" }, t2("sun.hint"))
   );
 }
 
 // src/client/ui/tools-bookmarks.js
-var import_react19 = __toESM(require("react"), 1);
-var h17 = import_react19.default.createElement;
+var import_react23 = __toESM(require("react"), 1);
+var h19 = import_react23.default.createElement;
 function ToolsBookmarks({ t: t2, getCurrentView, onFlyView, onStartTour }) {
-  const [bookmarks, setBookmarks] = import_react19.default.useState(() => loadBookmarks());
-  const [notice, setNotice] = import_react19.default.useState("");
+  const [bookmarks, setBookmarks] = import_react23.default.useState(() => loadBookmarks());
+  const [notice, setNotice] = import_react23.default.useState("");
   const saveCurrent = () => {
     const view = typeof getCurrentView === "function" ? getCurrentView() : null;
     if (!view) {
@@ -12054,14 +13180,14 @@ function ToolsBookmarks({ t: t2, getCurrentView, onFlyView, onStartTour }) {
     setBookmarks(next);
     saveBookmarks(next);
   };
-  return h17(
-    import_react19.default.Fragment,
+  return h19(
+    import_react23.default.Fragment,
     null,
-    h17(
+    h19(
       "div",
       { className: "mv-group-actions" },
-      h17("button", { type: "button", className: "mv-cta", onClick: saveCurrent }, t2("bookmarks.save")),
-      h17(
+      h19("button", { type: "button", className: "mv-cta", onClick: saveCurrent }, t2("bookmarks.save")),
+      h19(
         "button",
         {
           type: "button",
@@ -12075,18 +13201,18 @@ function ToolsBookmarks({ t: t2, getCurrentView, onFlyView, onStartTour }) {
         t2("tour.start")
       )
     ),
-    notice !== "" ? h17("div", { className: "mv-none" }, notice) : null,
-    bookmarks.length === 0 ? h17("div", { className: "mv-none" }, t2("bookmarks.empty")) : bookmarks.map(
-      (item) => h17(
+    notice !== "" ? h19("div", { className: "mv-none" }, notice) : null,
+    bookmarks.length === 0 ? h19("div", { className: "mv-none" }, t2("bookmarks.empty")) : bookmarks.map(
+      (item) => h19(
         "div",
         { key: item.id, className: "mv-bookmark" },
-        h17(
+        h19(
           "div",
           { className: "mv-layer" },
-          h17("button", { type: "button", className: "name mv-bookmark-name", title: t2("bookmarks.flyHint"), onClick: () => onFlyView(item.view) }, item.name),
-          h17("button", { type: "button", className: "mv-icon-btn", title: t2("bookmarks.remove"), "aria-label": t2("bookmarks.remove"), onClick: () => remove(item.id) }, "✕")
+          h19("button", { type: "button", className: "name mv-bookmark-name", title: t2("bookmarks.flyHint"), onClick: () => onFlyView(item.view) }, item.name),
+          h19("button", { type: "button", className: "mv-icon-btn", title: t2("bookmarks.remove"), "aria-label": t2("bookmarks.remove"), onClick: () => remove(item.id) }, "✕")
         ),
-        h17("input", {
+        h19("input", {
           className: "mv-caption",
           value: item.caption ?? "",
           placeholder: t2("bookmarks.captionPlaceholder"),
@@ -12104,28 +13230,28 @@ function ToolsBookmarks({ t: t2, getCurrentView, onFlyView, onStartTour }) {
 }
 
 // src/client/ui/selection-tool.js
-var import_react21 = __toESM(require("react"), 1);
+var import_react25 = __toESM(require("react"), 1);
 
 // src/client/ui/selection-question.js
-var import_react20 = __toESM(require("react"), 1);
-var h18 = import_react20.default.createElement;
+var import_react24 = __toESM(require("react"), 1);
+var h20 = import_react24.default.createElement;
 function SelectionQuestion({ selection, t: t2, onAskSelection, showToast }) {
-  const [open, setOpen] = import_react20.default.useState(true);
-  const [question, setQuestion] = import_react20.default.useState("");
-  const [includeImage, setIncludeImage] = import_react20.default.useState(Boolean(selection.frame?.image));
-  const [status, setStatus] = import_react20.default.useState("idle");
-  const [error, setError] = import_react20.default.useState("");
-  const inputRef = import_react20.default.useRef(null);
-  const requestRef = import_react20.default.useRef(null);
-  const busyRef = import_react20.default.useRef(false);
-  const aliveRef = import_react20.default.useRef(true);
-  import_react20.default.useEffect(() => {
+  const [open, setOpen] = import_react24.default.useState(true);
+  const [question, setQuestion] = import_react24.default.useState("");
+  const [includeImage, setIncludeImage] = import_react24.default.useState(Boolean(selection.frame?.image));
+  const [status, setStatus] = import_react24.default.useState("idle");
+  const [error, setError] = import_react24.default.useState("");
+  const inputRef = import_react24.default.useRef(null);
+  const requestRef = import_react24.default.useRef(null);
+  const busyRef = import_react24.default.useRef(false);
+  const aliveRef = import_react24.default.useRef(true);
+  import_react24.default.useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
     };
   }, []);
-  import_react20.default.useEffect(() => {
+  import_react24.default.useEffect(() => {
     if (open) {
       inputRef.current?.scrollIntoView?.({ block: "nearest", behavior: "auto" });
     }
@@ -12172,25 +13298,25 @@ ${JSON.stringify(selectionQuestionContext(selection))}`);
       showToast?.(t2("selection.copyFailed"));
     }
   };
-  if (!open) return h18("button", { type: "button", className: "mv-cta primary", onClick: () => setOpen(true) }, t2("question.open"));
+  if (!open) return h20("button", { type: "button", className: "mv-cta primary", onClick: () => setOpen(true) }, t2("question.open"));
   const sending = status === "sending";
   const noContext = selection.kind === "screen" && (!includeImage || !selection.frame?.image);
-  return h18(
+  return h20(
     "form",
     { className: "mv-selection-question", onSubmit: submit, "aria-label": t2("question.title"), "aria-busy": sending },
-    h18(
+    h20(
       "div",
       { className: "mv-question-head" },
-      h18("strong", null, t2("question.title")),
-      h18("button", { type: "button", className: "mv-icon-btn", disabled: sending, "aria-label": t2("question.close"), onClick: () => setOpen(false) }, "✕")
+      h20("strong", null, t2("question.title")),
+      h20("button", { type: "button", className: "mv-icon-btn", disabled: sending, "aria-label": t2("question.close"), onClick: () => setOpen(false) }, "✕")
     ),
-    h18("p", { className: "mv-question-note" }, t2("question.hint")),
-    selection.frame?.image ? h18("img", { className: "mv-question-preview", src: selection.frame.image, alt: t2("question.imageAlt") }) : h18("p", { className: "mv-question-note" }, t2(selection.kind === "screen" ? "question.error.screen_requires_image" : "question.noImage")),
-    h18(
+    h20("p", { className: "mv-question-note" }, t2("question.hint")),
+    selection.frame?.image ? h20("img", { className: "mv-question-preview", src: selection.frame.image, alt: t2("question.imageAlt") }) : h20("p", { className: "mv-question-note" }, t2(selection.kind === "screen" ? "question.error.screen_requires_image" : "question.noImage")),
+    h20(
       "label",
       { className: "mv-question-label" },
       t2("question.label"),
-      h18("textarea", {
+      h20("textarea", {
         ref: inputRef,
         value: question,
         rows: 3,
@@ -12203,7 +13329,7 @@ ${JSON.stringify(selectionQuestionContext(selection))}`);
         }
       })
     ),
-    h18("div", { className: "mv-question-prompts" }, ...["describe", "compare", "next"].map((key) => h18("button", {
+    h20("div", { className: "mv-question-prompts" }, ...["describe", "compare", "next"].map((key) => h20("button", {
       type: "button",
       key,
       disabled: sending,
@@ -12212,10 +13338,10 @@ ${JSON.stringify(selectionQuestionContext(selection))}`);
         inputRef.current?.focus?.({ preventScroll: true });
       }
     }, t2(`question.quick.${key}`)))),
-    selection.frame?.image ? h18(
+    selection.frame?.image ? h20(
       "label",
       { className: "mv-question-image" },
-      h18("input", { type: "checkbox", checked: includeImage, disabled: sending, onChange: (event) => {
+      h20("input", { type: "checkbox", checked: includeImage, disabled: sending, onChange: (event) => {
         setIncludeImage(event.target.checked);
         requestRef.current = null;
         setStatus("idle");
@@ -12223,20 +13349,20 @@ ${JSON.stringify(selectionQuestionContext(selection))}`);
       } }),
       t2("question.includeImage")
     ) : null,
-    h18(
+    h20(
       "div",
       { className: "mv-question-actions" },
-      h18("button", { type: "submit", className: "mv-cta primary", disabled: sending || status === "sent" || noContext || !question.trim() || typeof onAskSelection !== "function" }, t2(sending ? "question.sending" : "question.send")),
-      h18("button", { type: "button", className: "mv-cta", onClick: () => void copy() }, t2("question.copy"))
+      h20("button", { type: "submit", className: "mv-cta primary", disabled: sending || status === "sent" || noContext || !question.trim() || typeof onAskSelection !== "function" }, t2(sending ? "question.sending" : "question.send")),
+      h20("button", { type: "button", className: "mv-cta", onClick: () => void copy() }, t2("question.copy"))
     ),
-    status === "sent" ? h18("p", { className: "mv-question-status", role: "status" }, t2("question.sent")) : null,
-    error ? h18("p", { className: "mv-question-error", role: "alert" }, t2(`question.error.${error}`)) : null,
-    noContext && selection.frame?.image ? h18("p", { className: "mv-question-note" }, t2("question.error.screen_requires_image")) : null
+    status === "sent" ? h20("p", { className: "mv-question-status", role: "status" }, t2("question.sent")) : null,
+    error ? h20("p", { className: "mv-question-error", role: "alert" }, t2(`question.error.${error}`)) : null,
+    noContext && selection.frame?.image ? h20("p", { className: "mv-question-note" }, t2("question.error.screen_requires_image")) : null
   );
 }
 
 // src/client/ui/selection-tool.js
-var h19 = import_react21.default.createElement;
+var h21 = import_react25.default.createElement;
 function downloadText2(filename, text, mime) {
   if (typeof document === "undefined" || typeof Blob === "undefined" || typeof URL === "undefined") return false;
   const blob = new Blob([text], { type: mime });
@@ -12265,9 +13391,9 @@ function summaryText(t2, selection) {
   return `${t2("selection.area")}: ${area}; ${t2("selection.perimeter")}: ${perimeter}; ${t2("selection.vertices")}: ${verts}`;
 }
 function SelectionTool({ t: t2, getCesium, getViewer, showToast, runAnalysis, getTerrainActive, getOverlayRows, onRemoveOverlayRows, onActivateSelection, onAskSelection }) {
-  const [selection, setSelection] = import_react21.default.useState(null);
-  const [activeMode, setActiveMode] = import_react21.default.useState(null);
-  const toolRef = import_react21.default.useRef(null);
+  const [selection, setSelection] = import_react25.default.useState(null);
+  const [activeMode, setActiveMode] = import_react25.default.useState(null);
+  const toolRef = import_react25.default.useRef(null);
   const viewer = typeof getViewer === "function" ? getViewer() : null;
   const commit = () => {
     setSelection(toolRef.current?.getSelection() ?? null);
@@ -12288,11 +13414,11 @@ function SelectionTool({ t: t2, getCesium, getViewer, showToast, runAnalysis, ge
       }
     });
   }
-  import_react21.default.useEffect(() => {
+  import_react25.default.useEffect(() => {
     setSelection(toolRef.current?.getSelection() ?? null);
     setActiveMode(toolRef.current?.isActive() ? toolRef.current?.getMode?.() ?? null : null);
   }, [viewer]);
-  import_react21.default.useEffect(() => {
+  import_react25.default.useEffect(() => {
     const session = toolRef.current;
     return () => session?.cancel();
   }, [viewer]);
@@ -12394,110 +13520,110 @@ function SelectionTool({ t: t2, getCesium, getViewer, showToast, runAnalysis, ge
   if (isObjects) {
     const rows = Array.isArray(selection.rows) ? selection.rows : [];
     stats.push(
-      h19("div", { key: "count", className: "stat" }, h19("span", null, t2("selection.objectsSelected")), h19("b", null, String(rows.length))),
+      h21("div", { key: "count", className: "stat" }, h21("span", null, t2("selection.objectsSelected")), h21("b", null, String(rows.length))),
       ...rows.slice(0, 8).map(
-        (row, index) => h19(
+        (row, index) => h21(
           "div",
           { key: `row-${index}-${row.kind}-${row.index}`, className: "stat" },
-          h19("span", null, row.label ?? `${row.kind} ${row.index + 1}`),
-          h19("b", null, row.detail ?? "")
+          h21("span", null, row.label ?? `${row.kind} ${row.index + 1}`),
+          h21("b", null, row.detail ?? "")
         )
       )
     );
   } else if (selection?.kind === "point") {
     stats.push(
-      h19("div", { key: "lon", className: "stat" }, h19("span", null, t2("selection.lon")), h19("b", null, selection.lon.toFixed(6))),
-      h19("div", { key: "lat", className: "stat" }, h19("span", null, t2("selection.lat")), h19("b", null, selection.lat.toFixed(6))),
-      h19(
+      h21("div", { key: "lon", className: "stat" }, h21("span", null, t2("selection.lon")), h21("b", null, selection.lon.toFixed(6))),
+      h21("div", { key: "lat", className: "stat" }, h21("span", null, t2("selection.lat")), h21("b", null, selection.lat.toFixed(6))),
+      h21(
         "div",
         { key: "height", className: "stat" },
-        h19("span", null, t2("selection.height")),
-        h19("b", null, selection.height === null ? "—" : formatHeight(selection.height))
+        h21("span", null, t2("selection.height")),
+        h21("b", null, selection.height === null ? "—" : formatHeight(selection.height))
       )
     );
   } else if (selection && !isScreen) {
     stats.push(
-      h19("div", { key: "area", className: "stat" }, h19("span", null, t2("selection.area")), h19("b", null, formatArea(selection.area_m2))),
-      h19("div", { key: "perimeter", className: "stat" }, h19("span", null, t2("selection.perimeter")), h19("b", null, formatDistance(selection.perimeter_m))),
-      selection.heightRange ? h19(
+      h21("div", { key: "area", className: "stat" }, h21("span", null, t2("selection.area")), h21("b", null, formatArea(selection.area_m2))),
+      h21("div", { key: "perimeter", className: "stat" }, h21("span", null, t2("selection.perimeter")), h21("b", null, formatDistance(selection.perimeter_m))),
+      selection.heightRange ? h21(
         "div",
         { key: "height", className: "stat" },
-        h19("span", null, t2("selection.heightRange")),
-        h19("b", null, `${formatHeight(selection.heightRange.min)} – ${formatHeight(selection.heightRange.max)}`)
+        h21("span", null, t2("selection.heightRange")),
+        h21("b", null, `${formatHeight(selection.heightRange.min)} – ${formatHeight(selection.heightRange.max)}`)
       ) : null,
-      h19("div", { key: "verts", className: "stat" }, h19("span", null, t2("selection.vertices")), h19("b", null, `${Math.max(0, selection.ring.length - 1)}`))
+      h21("div", { key: "verts", className: "stat" }, h21("span", null, t2("selection.vertices")), h21("b", null, `${Math.max(0, selection.ring.length - 1)}`))
     );
   }
-  return h19(
+  return h21(
     "div",
     { className: "mv-selection" },
-    h19(
+    h21(
       "div",
       { className: "mv-selection-actions mv-selection-modes" },
-      h19(
+      h21(
         "button",
         { type: "button", className: `mv-cta${activeMode === "point" ? " primary" : ""}`, "aria-pressed": activeMode === "point", onClick: () => start("point") },
         t2(activeMode === "point" ? "selection.pointActive" : "selection.point")
       ),
-      h19(
+      h21(
         "button",
         { type: "button", className: `mv-cta${activeMode === "lasso" ? " primary" : ""}`, "aria-pressed": activeMode === "lasso", onClick: () => start("lasso") },
         t2(activeMode === "lasso" ? "selection.lassoActive" : "selection.lasso")
       ),
-      h19(
+      h21(
         "button",
         { type: "button", className: `mv-cta${activeMode === "rect" ? " primary" : ""}`, "aria-pressed": activeMode === "rect", onClick: () => start("rect") },
         t2(activeMode === "rect" ? "selection.rectActive" : "selection.rect")
       ),
-      h19(
+      h21(
         "button",
         { type: "button", className: `mv-cta${activeMode === "objects" ? " primary" : ""}`, "aria-pressed": activeMode === "objects", onClick: () => start("objects") },
         t2(activeMode === "objects" ? "selection.objectsActive" : "selection.objects")
       )
     ),
-    h19(
+    h21(
       "p",
       { className: "mv-none" },
       t2(
         activeMode === "point" ? "selection.pointHint" : activeMode === "lasso" ? "selection.lassoHint" : activeMode === "objects" ? "selection.objectsHint" : activeMode === "rect" ? "selection.dragHint" : "selection.hint"
       )
     ),
-    selection ? h19(
-      import_react21.default.Fragment,
+    selection ? h21(
+      import_react25.default.Fragment,
       null,
-      h19(SelectionQuestion, { key: `${selection.created_at}-${selection.kind}`, selection, t: t2, onAskSelection, showToast }),
+      h21(SelectionQuestion, { key: `${selection.created_at}-${selection.kind}`, selection, t: t2, onAskSelection, showToast }),
       ...stats,
-      selection.approximate && !isScreen ? h19("p", { key: "approx", className: "mv-none" }, t2(selection.kind === "vision" ? "vision.selectionApproximate" : selection.source === "screen-visible-surface" ? "selection.surfaceApproximate" : "selection.approximate")) : null,
-      selection.complete ? null : h19("p", { key: "partial", className: "mv-none" }, t2(isScreen ? "selection.surfaceUnavailable" : "selection.partial")),
-      isScreen ? null : isObjects ? h19(
+      selection.approximate && !isScreen ? h21("p", { key: "approx", className: "mv-none" }, t2(selection.kind === "vision" ? "vision.selectionApproximate" : selection.source === "screen-visible-surface" ? "selection.surfaceApproximate" : "selection.approximate")) : null,
+      selection.complete ? null : h21("p", { key: "partial", className: "mv-none" }, t2(isScreen ? "selection.surfaceUnavailable" : "selection.partial")),
+      isScreen ? null : isObjects ? h21(
         "div",
         { className: "mv-selection-actions" },
-        h19("button", { type: "button", className: "mv-cta", onClick: removeObjects }, t2("selection.objectsRemove")),
-        h19("button", { type: "button", className: "mv-cta", onClick: exportObjects }, t2("selection.objectsExport")),
-        h19("button", { type: "button", className: "mv-cta", onClick: copySummary }, t2("selection.objectsCopy"))
-      ) : isPoint ? h19(
+        h21("button", { type: "button", className: "mv-cta", onClick: removeObjects }, t2("selection.objectsRemove")),
+        h21("button", { type: "button", className: "mv-cta", onClick: exportObjects }, t2("selection.objectsExport")),
+        h21("button", { type: "button", className: "mv-cta", onClick: copySummary }, t2("selection.objectsCopy"))
+      ) : isPoint ? h21(
         "div",
         { className: "mv-selection-actions" },
-        h19("button", { type: "button", className: "mv-cta", onClick: () => void skyline() }, t2("selection.skyline")),
-        h19("button", { type: "button", className: "mv-cta", onClick: exportGeoJSON }, t2("selection.export"))
-      ) : h19(
+        h21("button", { type: "button", className: "mv-cta", onClick: () => void skyline() }, t2("selection.skyline")),
+        h21("button", { type: "button", className: "mv-cta", onClick: exportGeoJSON }, t2("selection.export"))
+      ) : h21(
         "div",
         { className: "mv-selection-actions" },
-        h19("button", { type: "button", className: "mv-cta", title: t2("selection.floodBounds"), onClick: () => void flood() }, t2("selection.flood")),
-        h19("button", { type: "button", className: "mv-cta", onClick: exportGeoJSON }, t2("selection.export"))
+        h21("button", { type: "button", className: "mv-cta", title: t2("selection.floodBounds"), onClick: () => void flood() }, t2("selection.flood")),
+        h21("button", { type: "button", className: "mv-cta", onClick: exportGeoJSON }, t2("selection.export"))
       ),
-      h19(
+      h21(
         "div",
         { className: "mv-selection-actions" },
-        isObjects ? null : h19("button", { type: "button", className: "mv-cta", onClick: copySummary }, t2("selection.copy")),
-        h19("button", { type: "button", className: "mv-cta", onClick: clear }, t2("selection.clear"))
+        isObjects ? null : h21("button", { type: "button", className: "mv-cta", onClick: copySummary }, t2("selection.copy")),
+        h21("button", { type: "button", className: "mv-cta", onClick: clear }, t2("selection.clear"))
       )
     ) : null
   );
 }
 
 // src/client/ui/tools-panel.js
-var h20 = import_react22.default.createElement;
+var h22 = import_react26.default.createElement;
 var MEASURE_TOOLS = [
   ["distance", "tool.distance"],
   ["area", "tool.area"],
@@ -12529,37 +13655,40 @@ function ToolsPanel({
   onAskAgent,
   onAskSelection,
   onVisionSelect,
-  onActivateSelection
+  onActivateSelection,
+  surfaceId = null,
+  sessionId = null,
+  docked = false
 }) {
   const resize = usePanelResize({ storageKey: "tools", initialHeight: null, minHeight: 160, maxHeight: 700 });
-  const group = (key, title, children) => h20("section", { key, className: "mv-tool-group" }, h20("h3", { className: "mv-group-title" }, title), h20("div", { className: "mv-tool-group-body" }, children));
-  return h20(
+  const group = (key, title, children) => h22("section", { key, className: "mv-tool-group" }, h22("h3", { className: "mv-group-title" }, title), h22("div", { className: "mv-tool-group-body" }, children));
+  return h22(
     "div",
     { className: "mv-tools mv-glass", ref: resize.ref, style: resize.style },
-    h20(
+    h22(
       "header",
       null,
-      h20("span", null, t2("tools.title")),
-      h20(
+      h22("span", null, t2("tools.title")),
+      h22(
         "div",
         { className: "mv-head-actions" },
-        h20("button", { type: "button", className: "mv-icon-btn", title: t2("tools.collapse"), "aria-label": t2("tools.collapse"), onClick: onCollapse }, "✕")
+        h22("button", { type: "button", className: "mv-icon-btn", title: t2("tools.collapse"), "aria-label": t2("tools.collapse"), onClick: onCollapse }, "✕")
       )
     ),
-    h20(
+    h22(
       "div",
       { className: "mv-tool-list" },
       group(
         "measure",
         t2("tools.measure"),
-        h20(
-          import_react22.default.Fragment,
+        h22(
+          import_react26.default.Fragment,
           null,
-          h20(
+          h22(
             "div",
             { className: "mv-tool-grid" },
             ...MEASURE_TOOLS.map(
-              ([mode, labelKey]) => h20(
+              ([mode, labelKey]) => h22(
                 "button",
                 {
                   key: mode,
@@ -12572,8 +13701,8 @@ function ToolsPanel({
               )
             )
           ),
-          h20("button", { type: "button", className: "mv-cta", onClick: onClearMeasure }, t2("tool.clear")),
-          h20("p", { className: "mv-none" }, t2("tools.measureHint"))
+          h22("button", { type: "button", className: "mv-cta", onClick: onClearMeasure }, t2("tool.clear")),
+          h22("p", { className: "mv-none" }, t2("tools.measureHint"))
         )
       ),
       // Canvas selection is a tool, not a layer: box-select ground regions and
@@ -12581,14 +13710,14 @@ function ToolsPanel({
       group(
         "select",
         t2("tools.select"),
-        h20(
-          import_react22.default.Fragment,
+        h22(
+          import_react26.default.Fragment,
           null,
-          h20(SelectionTool, { t: t2, getCesium, getViewer, showToast, runAnalysis, getTerrainActive, getOverlayRows, onRemoveOverlayRows, onActivateSelection, onAskSelection }),
-          typeof onVisionSelect === "function" ? h20("button", { type: "button", className: "mv-cta", title: t2("vision.actionHint"), onClick: onVisionSelect }, t2("vision.title")) : null,
+          h22(SelectionTool, { t: t2, getCesium, getViewer, showToast, runAnalysis, getTerrainActive, getOverlayRows, onRemoveOverlayRows, onActivateSelection, onAskSelection }),
+          typeof onVisionSelect === "function" ? h22("button", { type: "button", className: "mv-cta", title: t2("vision.actionHint"), onClick: onVisionSelect }, t2("vision.title")) : null,
           // AI 圈选 entry: Ask Agent injects a fresh screenshot + scene summary; the
           // Agent can then read_image and draw with earth_draw. No new tool.
-          typeof onAskAgent === "function" ? h20(
+          typeof onAskAgent === "function" ? h22(
             "button",
             { type: "button", className: "mv-cta", title: t2("tools.askAgentLookHint"), onClick: onAskAgent },
             t2("tools.askAgentLook")
@@ -12598,27 +13727,27 @@ function ToolsPanel({
       group(
         "analysis",
         t2("tools.analysis"),
-        h20(
-          import_react22.default.Fragment,
+        h22(
+          import_react26.default.Fragment,
           null,
-          h20("button", { type: "button", className: "mv-cta", onClick: onStartProfile }, t2("profile.draw")),
-          analysis ? h20(
+          h22("button", { type: "button", className: "mv-cta", onClick: onStartProfile }, t2("profile.draw")),
+          analysis ? h22(
             "div",
             { className: "mv-layer" },
-            h20(
+            h22(
               "span",
               { className: "name" },
               `${typeof analysis.operation === "string" && analysis.operation !== "" ? t2(`analysis.title.${analysis.operation}`) : t2("layers.analysis")}${typeof analysis.layerName === "string" && analysis.layerName !== "" ? ` · ${analysis.layerName}` : ""}`
             ),
-            h20("button", { type: "button", className: "mv-icon-btn", title: t2("layers.analysisClear"), "aria-label": t2("layers.analysisClear"), onClick: onClearAnalysis }, "✕")
+            h22("button", { type: "button", className: "mv-icon-btn", title: t2("layers.analysisClear"), "aria-label": t2("layers.analysisClear"), onClick: onClearAnalysis }, "✕")
           ) : null,
-          h20("p", { className: "mv-none" }, t2("tools.analysisHint"))
+          h22("p", { className: "mv-none" }, t2("tools.analysisHint"))
         )
       ),
       group(
         "sun",
         t2("tools.sun"),
-        h20(SunTimeline, {
+        h22(SunTimeline, {
           t: t2,
           getCesium,
           getViewer,
@@ -12630,20 +13759,23 @@ function ToolsPanel({
       group(
         "effects",
         t2("tools.effects"),
-        h20(
-          import_react22.default.Fragment,
+        h22(
+          import_react26.default.Fragment,
           null,
-          h20("button", { type: "button", className: "mv-cta", onClick: onOpenShader }, t2("btn.shaderShow")),
-          h20(
+          h22("button", { type: "button", className: "mv-cta", onClick: onOpenShader }, t2("btn.shaderShow")),
+          h22(
             "p",
             { className: "mv-none" },
             shaderActive.length > 0 ? t2("tools.effectsActive", { n: shaderActive.length }) : t2("tools.effectsEmpty")
           )
         )
       ),
-      group("view", t2("tools.view"), h20(ToolsBookmarks, { t: t2, getCurrentView, onFlyView, onStartTour }))
+      group("view", t2("tools.view"), h22(ToolsBookmarks, { t: t2, getCurrentView, onFlyView, onStartTour })),
+      // Downstream extensions append their own groups after the built-in view
+      // bookmarks; the host renders nothing until something is registered.
+      h22(ToolsExtensionHost, { key: "extension", surfaceId, sessionId, docked, t: t2 })
     ),
-    h20(ResizeHandle, {
+    h22(ResizeHandle, {
       axis: "height",
       edge: "bottom",
       label: t2("resize.height"),
@@ -12655,14 +13787,25 @@ function ToolsPanel({
 }
 
 // src/client/ui/right-stack.js
-var h21 = import_react23.default.createElement;
-function RightStack({ t: t2, analysis, onCloseAnalysis, layersPanel, showLayers, toolsPanel, showTools }) {
+var h23 = import_react27.default.createElement;
+function RightStack({
+  t: t2,
+  analysis,
+  onCloseAnalysis,
+  layersPanel,
+  showLayers,
+  toolsPanel,
+  showTools,
+  surfaceId = null,
+  sessionId = null,
+  docked = false
+}) {
   const resize = usePanelResize({ storageKey: "right-stack", initialWidth: 300, minWidth: 240, maxWidth: 720 });
   if (!analysis && !showLayers && !showTools) return null;
-  return h21(
+  return h23(
     "div",
     { className: "mv-right", ref: resize.ref, style: resize.style },
-    h21(ResizeHandle, {
+    h23(ResizeHandle, {
       axis: "width",
       edge: "left",
       label: t2("resize.width"),
@@ -12670,14 +13813,14 @@ function RightStack({ t: t2, analysis, onCloseAnalysis, layersPanel, showLayers,
       onPointerDown: resize.beginWidth,
       onKeyDown: resize.keyWidth
     }),
-    analysis ? h21(AnalysisCard, { key: "analysis", state: analysis, t: t2, onClose: onCloseAnalysis }) : null,
-    showLayers ? h21(LayersPanel, { key: "layers", t: t2, ...layersPanel }) : null,
-    showTools ? h21(ToolsPanel, { key: "tools", t: t2, ...toolsPanel }) : null
+    analysis ? h23(AnalysisCard, { key: "analysis", state: analysis, t: t2, onClose: onCloseAnalysis }) : null,
+    showLayers ? h23(LayersPanel, { key: "layers", t: t2, ...layersPanel }) : null,
+    showTools ? h23(ToolsPanel, { key: "tools", t: t2, surfaceId, sessionId, docked, ...toolsPanel }) : null
   );
 }
 
 // src/client/ui/loading-globe.js
-var import_react24 = __toESM(require("react"), 1);
+var import_react28 = __toESM(require("react"), 1);
 
 // src/client/ui/earth-mask.js
 var EARTH_MASK = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAgAAAAEACAYAAADFkM5nAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAABUQSURBVHhe7dmLjuW2siDR8/8/PQPbt+zqSD1I8U1GAAuNm5uiKO2qds+c//3vf//7f5Ik6ThhIEmS9hcGkiRpf2EgSZL2FwaSJGl/YSBJkvYXBpIkaX9hIEmS9hcGkiRpf2EgSZL2FwaSJGl/YSBluYprJEnTCQMpWU68dga94v14DkkaIAykJCnxmhZWjc8hSZ2FgfSv3/+xuovXtNAr3leSNhYG0r/e4voWWsZ7SdJBwkD6w+//UI76j+dTXPu2/ne8TpIOEgbSEp7+A87/wF/937xGkg4TBtJ2+A8ASVIcSEv7+Q89/1/8/gNAqustrtd0wkBa2lNcK+mb0rifhggDaQtXcY10ulHxHBoiDJTJH+j53MV10qlGxDNouDBQhre4Xn0xfi6dYrZ4Pg0RBsrw1NVaztQW4+fSF6v8LO0Qn+nu+fiZkoSBMqX88L3F9Tl7t/IU185s1XNLX50c34UehYE6SonX9JASr5kZ4+fSSIyf362z+/juUuXG6xcTBuooJ17b2l1ctwLGz6VR7kpdZ8/xPf68y17vlPf+ff8JhEFTJXGvWXw925e4x8xmOu+q7/AUT3Htbu5KWWNrx5+FAcKgup7x3iUYP+cafpbi7vqnuEeq0utzMX7e21Vco7ZqxD1Xd1fKGtsv/nw0FgbVWIzvqBfGz+/krqe7uK4Xxs9VX894756+9HRdjf3Nnmr6D4C/WIzv6M3X6672YFx3dw0/y3EX17VyFdeojZHxLF+MbKaz2J49/lTxB7DU7u34nPwOSzB+XttdXKf6Zopno5mb/Xy2dv/+/wA8xV+Yr3Zut2fl89TUev8fd3Gd6pkxnnH285r1qsn/BGBr9fOd8Xus4SmubeEurlO53Equ/YlnuGNmsSb/APiLrRG/t9re4voWruKakZ7i2lnlVnr977gXmdl1zf4BQDZn/J5auoprWmL8fCTGz2f1pRp7mFl+/N3zHwCHxu+nF8bPexl57x18rdY+ZpYff/+a/wPA5orfj5TrSzX2MLPv8Xfw/4RBNTZP/G6kXF/jPiV7mVl6/L27EAbV2Dzxu2lp1H3VRmnc7+ueJdeazRR/H6gk7vUiDKqqEfdMYf/Fd9PKW1yv+dWIe37d/8s1ZrPF34E7ufH6RGHQxJe4R4mT47toITVep7mVxv2emO0ef+YnEAZNpcbrajoxvoPacuK1mldp3O+J2ezxZ3YDYdAV4+etnRSfvabceL3mVRL3umM2a/xZ3UwYHOek+Ow11Yx7a05vcf0Vsxnjz2lLV3FNI2FwpJPis9dSO+6vb1q/07u4LuUasxniz2sLb3F9I2FwtJPis5dqEe+hPFdxTam7uC7lGrOR8ee0lZR4TSNhoMQvaLf4DnK1ivdRuqu45ounuPaK2WzxZ7Slt7i+oTBQwhd0Qnwnd3rEeyrdVVyT4ymuvWI2Y/w5bekprm0sDPR/7L/4bka8J95Xf2Jvn/8V17xJ6cs1ZqPjz21LT3FtY2GgX+y/+G5meD88z6mu+rLmjtkp8We/hau4ppMwENh/zfZueJ5TXfX2+U/cK+UasxP6/bvA348SV/cYJAx0wf5ptvfC85zs6b28xfUp15jtHn8X+DtSovZ+H4WBbth88TvStbdy1pqdEn8n+Hu1gTDQAxsbvw+lu+pubmb+A0AXrH58x+rLzP7s6veDvzcbCAMlsLrx/b4puVZ/MrPY1e8If3c2EAbKYPXiu71zFdcoMrO07n53ON9AGCjDDvGZRj4Xz3HlKq5RZGZp8XdnY2GgDKvH5xn5bLy/2jCz+/j7srkwUIYd4jONfD7eX/WZ2X38fdlcGCjDrvE5Rzwv7616Vu7p/E+fpcZ3tcM7s/T4vW8uDJThhEY9M++relrUat+/4vmvnuNunhP3L93P1orf+wHCQBlOqeUz852qvdr12jvHl7jH131snfh9U87aBYWBMuzW3TPVfGa+Q/X3padra+x/F/fOkROv/bKHrRW/6yuMny8uDJRht1o/F9+f6qoR9+I9+PnvuOZuXWrc66vUeF3u9TZ/P98nv+M7jJ8vLgyUwdLju1N9pXG/N4yf361LjfuUSInX5F5vc8bvMlfNvSYTBspgafG9qb4acc8UjJ8/rU2Je3yVGq/7sofNEb8/BWGgDPYe35naKIl7ffW235dy9uDalGuu4vVf97Fx8bvTpTBQBnuO70vtfIl71PC0/1Upa3rHM810NnuP35tuhYEy2H18V2rrS9yjhqf9GT+/W9c7nmems50Yv4O374Nrvqi518TCQBnsOr4ntfcl7tFD6v1HxrPMcq7T4ru/w/j5F7X3m1QYKJP9Gd+P+vgS9+gl5Qwj41lmONOp8Tu4chXX5GD8fCNhoA/sn/he1E9OvLa3lHOMjGeZ4Uz2T/xOnr4brklVY49FhIE+sH/ie1Ffb3F9rlr7pBrdTGexf+LPyNN3xM+fXMU1GwoDfWRH/MIsI+U7KYl7jWLnxO+eGD+/cxfXbSgMVODk+C40v9K43yi2f/zO7+RecxfXbSoMVOjE+A40Xut4v9Fs3/hdl3iL6zcXBqrgpPjsGq9HvOdotnf8vr+4i+sOEgaqaOf4rBqvd7z/KHZG/N5VLAxU2Y7xGTXe6HienuyM+L2rWBiogZ3is2kOs8RzEePnueys+P2rSBiokR3iM2keM8Wz5Z6R192x8+LPgIqEgTqYrdQz8Tk0B7NT4s++ioSBOpkhnulK7nr1Z3Xync4ff/ZVJAzUSY94z69a7Kk6rF6+27nj96NiYaAOesR7lmi1r8pY3fh+fcdzxe9GxcJAHfAHukW8Z6mWeyuftfn94Xuuvb99i9+JqggDDVA77l9D6/2Vxv6r1XvhO29xD8uL34WqCAMNVCvuW0vr/fXM/qzl++HeT6xtfN+qJgw0WI24p/ZgsZbvh+//jbWJ71nVhIEmUBr30/rsupbviXvXZu/xnamqMNAkSuJeWp/d1/Jdce/f+3Oey+7ju1ITYaCJfIl7aH32HN/XiHfG+6eyGN+RmgkDTSY3Xq+1WVp8byPeHe+fyv6L70ZNhYEmlBOvbaHnvU5n6Y1+d7x/qhGNvv9PfBfqKgw0oZx4bQu973cqy2v0++P9c/SK9219/7u9eX8NEQaaVE689g7j5ymu4hp9Z+nx3fV8f7xvqRbxHlS7q/0501BhoEnlxGuvXMU1KUqu1TvLi++vxzvk/WqoHfe/UyvuqymFgSaWE69924PrariKa/TM8uL7a/0Oea9aasV939SIe2paYaDJ5ZRzLdfWcBXX6Jnlx3fY6j3yHrWVxv1S1Yh7akphoIXUjHtrDvYtvsfa75J7t1AS98pRK+5bqsWehwsDLaZW3FdzsG/xPdZ6l9yzpa9xn1y14r6lWux5uDDQgmrFfTWWlVXzfXKvXnLitV9xz5K491ct9lQcaGE1497qz8qq9T65T28p8ZpS3LMk7v1F7f30tzDQxnLj9erLyit5p7x2lJR4TQslca8vau6lv4WBNpcbr1c/Vqecd8rvYAZvcX0rJXGvL2rto3+FgQ70FNeqH6vb03vlu5/JW1zfSkncS1MIAx3sLq5TH1a3q/fKdz6jt7i+Fd4zJ+6lKYSBDnYV16gvqx/f8Qqe4tpWru6XGvfSFMJAh7uKa3LV2udEVj++4xU8xbWt3N0vJV6jKYSBxN/d8PmT1Hidnln/+B2MdhfXjXAX12kqYSD97csvca24r/5h/eN3MNJVXDMS4+c1td7/EGEg/SHnF6123P901je+/xkwfn6K05+/kjCQLr39srWM9zqV9Y3vfxYjzzfqvvQ7fqZkYSBl6RnvfSLrE9/7zFY8c6lVv6vJhIGUpXe8/4msfXznM1vxzLWc+tyVhIGUZUQ8w4msXXzXsxtx7t73UxNhIGUbFc9xmpq12nfF+J4V+b62EAZStpni2U7xJe5Rut8O8T2c7u6dtHhnjJ+rujCQss0Wz6dvTovPr/v/eYHx8xx3cZ2qCwMp24zxjKpj5/is+sfd+6nx7p7iWlUXBlK2GeMZVc+O8Rn1n7v3dDdP9RbXq7owkLLMHM+qOnaLz6foLa5/kxKvUXVhICWbPZ5XdewSn0vPnuLaOznxWlUXBlKSVeK5VW6X+Fx69hTXXsmN16u6MJBerRTPrjI7xGdSuru4jr7EPVRdGEivVovn13czVHIWPo/yXcU1V3Lj9aouDKRHu8TnUpoZ+noWPou+u4prKCdeqybCQHq0U3w2vZuhr2fhs+i7p7g29bqfnq7hZ1/c7VPzHosIA+nRjvEZ9WzV+Bwq8xTXpl73V2/r+Xku7vEUr91MGEiPTorPrv+sEs+tuu7iujuMn6euyfE17rOBMJAenRafX/+ZPZ5XbVzFNSUYP//ia9xncWEgPTo5vovTzR7PqzYYP6+l1f5f4h6LCgPp0enxfZxu5nhWtbPDe8+N1y8oDKRXp8f3cbKZ41nVx6rvPzdev6AwkF6dHt/H6WaN51Q/q34HX+M+iwgDKcnJ8V2cbtZ4To3H+PlIpXG/BYSBlOzU+B5ON2s8p8Zi/HwGbz2t414LCAMp2cnxXZxu1nhOKRXj57/XcL6IMJCynBjfgeb9OeA5Jf0rDKQsp8Xn1z9mjmeV9LcwkLKdEJ9Zf5o5nlXS38JA+mT3+Lz608zxrJL+FgbSZ7vG51Q0czyrznMX113JWbuYMJA+2zU+p/40ezyvzvIU11LO2gWFgfTZrvE59afZ43nvMH6u9bzF9cT4+eLCQCqyW3w+RbPH8165ims0r6vvLTXudbfv29oFhYFUbKf4bPrTCvHMdBfXaU6lcb+3vblmYWEgVbFDfCZFK8Qzp5yf6zSfmnHvp3twzcLCQGpixfgMimaP5009O9dqPi1KvQfXLSoMpGZWi+dXNGs8Jz3FtZpPy1LvwTMtKAykZlaL51c0Wzzflbe4XnOZJZ5rQWEgNbNaPL+uzRLPdectrtc8ZopnW1AYSE2tFM+uazPEMz15i+s1hxnjGRcTBlJTq8Rz697oeJ43b3G9xlohnnkRYSA1tUI8s96NjGd58xTXqr9V43MsIAykplaIZ9a7kfEsb57iWvWzenyeBYSB1MwK8cxKNyqe481TXKs+donPNbkwkJqZMZ5R342K53jzFNeqvd3i800sDKRmZopnUx0j4hne3MV16mPH+IyTCgOpmVniuVTPiHiGN3dxnfrYNT7nhMJAamaGeCbV1TveP1WNPVTHrvE5JxQGUjOj43nURq94X61p5/iskwkDqZmR8Sxqp0e8p9a1e3zeiYSB1MToeB610zreT2vbPT7vRMJAamJkPIvaah3vp7XtHp93ImEgNTEynkXttYz30vp2js86kTCQmhgVz6F+WsR7aA87x2edSBhI1Y2MZ1E/LeI9tIed47NOJAyk6kbFc6i/mnFv7WXX+JwTCQOpuhHxDBqnNO6nPe0Yn3EyYSBV1zveX2OVxL20r5q12PNLfMbJhIFUXc94b41XEvfSvr7GfVL0iPecUBhI1fWK99UcvsZ9tLfceH2u1vF+EwoDqbpe8b6aj9+V7jzFtbW0iveZVBhIVbWO95O0LsbPW6oV951YGEhVtYr3kaRSNeKeEwsDqZqW8V6SVENp3G9iYSBV0zLeS5JqKIl7TS4MpGpaxntJUi1f4h6zeDhfGEjVtIj3kKRW+HfPan8PMXweL5BqqRX3lSS9Y/g8XiDVUhr3kySle/m7NAykakriXpKkqsJAquZL3EOSZjPz31kZ5woDqZrceL0kzYjx8xE+nCcMpGpy4/WSNKPZ/t76eJ4wkKrJjddL0qxm+XuL8fMHYSBVkxOvlSTdu4prXoSBVE1OvFaSdI/x8wRhIFWRGq+TJL2r8PdoGEhVpMRrJElpKvw9GgZSsZx4rSSpizCQiuXEayVJXYSBVCw1XidJ6iYMpGKp8TpJUjdhIFXxFtdLkroKA6mKt7hektRVGEjV3MV1kqTuwkCq5i6ukyR1FwZSNXdxnSSpuzCQqmL8XJI0RBhIkqT9hYEkSdpfGEjN+T8HSNJwYSBJkvYXBpIkaX9hIEmS9hcGkiRpf2EgSZL2FwaSJGl/YSBJkvYXBpIkaX9hIEmS9hcGkiRpf2EgSZL2FwaSJGl/YSBJkvYXBpIkaX9hIEmS9hcGkiRpf2EgSbrwO362o7e4fjZvcf2BwkAaxl9MzeYprl1Ny3ivmmrFfVOVXDuZMJCGqfHLKaXqFe/byqzxnDzzzGd/is+yoDCQhmD8XKplVDxHDSu18tlz47NOKgyk7q7iGqnEDPFMNazWquduEb/LAcJA6uourpNyzBbPd3VOfka2Z/yeOwoDqZmceK3qK437tbJ6fJ6dns3qxZ+NDsJAaiI3Xq97P+9rtfgcKz7DU3y2HLZGP9/V7z9TfIl7VBAGUnVf4h6KbM74PX1lc8fvK0dp3O+jMNBiKv4wNJMbr9efbI5+fx/8jmqxM+PPQSNhoIXkxGt/X895TbnxeuW/Q+sTv6fa7Lz4M9BYGGghreJ9SrXce1c2V/x+WusV75tjlXjuWc/OM3YQBscpiXv1Nks8l76zNeL3VkvPeO8aZoxnnPGsPFsnYXCUGeMZn/To7T48k8r0jPfOdXp8HyVGxDPUNDKe5U5qP2t//1lTiz0ThcFydo/Pe6VFvMfd/fiZyvH9tor3zWX943fA74Gf/f6c89Zqxr0pZ+3ddYxrW+l9v1/CYHq94n1bSI3Xpfh9XWrco5Yv97iKa05n/8V3QzOWej4+yypqxD1n8hbX32H8vKEwmFLLeK+eUuN1d77GfWr7cp+f9W/xutOcHt/Hk1Xjc6yiRtxzJm9x/RPGzxsJA00g5wegRtxT6zg5vosUV93NW8ZzrWpkPMspKj57GChTSdzri5K4l9YzMp5FZxkdz7O7Bs8eBpI28tTP51/+lEbH8+zqKq75KAwkLaTBXwpSsp+fu95/nuYqrvkgDCRJ0v7CQJIk7S8MtJDSuJ8knaI07regMNBCSuN+u2L8XNJ5avWzV86fkwgDLaQ07reTlHjNinZ5DumLleOzDBAGuvHzhU3yxf2tNO63gxH93Lf3n+yvuXSSnfp5Hj5jMzxAbmHDBf08B5/n9/wu7pXrhPjMNVlZfJ/q7+d7yP2zFu6b+ucMrKyl3+BMPwA/Z8n902z1+DPd88/V1epnr9w/a8V9e/1pZfkWzczMDsx/AJiZmR2Y/wAwMzM7MP8BYGZmdmD/H2qz0FAxQljGAAAAAElFTkSuQmCC";
@@ -12731,8 +13874,8 @@ function renderGlobePixels(projection, texture, elapsed = 0) {
 
 // src/client/ui/loading-globe.js
 function LoadingGlobe() {
-  const canvasRef = import_react24.default.useRef(null);
-  import_react24.default.useEffect(() => {
+  const canvasRef = import_react28.default.useRef(null);
+  import_react28.default.useEffect(() => {
     const canvas = canvasRef.current;
     const context = canvas?.getContext("2d");
     if (!context) return;
@@ -12783,18 +13926,18 @@ function LoadingGlobe() {
       document.removeEventListener("visibilitychange", resume);
     };
   }, []);
-  return import_react24.default.createElement(
+  return import_react28.default.createElement(
     "div",
     { className: "mv-spinner", "aria-hidden": true },
-    import_react24.default.createElement("canvas", { ref: canvasRef, className: "mv-loading-globe" })
+    import_react28.default.createElement("canvas", { ref: canvasRef, className: "mv-loading-globe" })
   );
 }
 
 // src/client/ui/selection-overlay.js
-var import_react26 = __toESM(require("react"), 1);
+var import_react30 = __toESM(require("react"), 1);
 
 // src/client/ui/vision-select.js
-var import_react25 = __toESM(require("react"), 1);
+var import_react29 = __toESM(require("react"), 1);
 
 // src/client/scene/vision-geometry.js
 var visionError = (code) => Object.assign(new Error(code), { code });
@@ -13127,20 +14270,20 @@ async function visionRequest(url, { frame, signal, fetchImpl = fetch } = {}) {
 }
 
 // src/client/ui/vision-select.js
-var h22 = import_react25.default.createElement;
+var h24 = import_react29.default.createElement;
 function VisionSelect({ controller, anchor, t: t2, onClose, onCommit, onManual }) {
-  const [state, setState] = import_react25.default.useState({ phase: "loading", frame: null, result: null, error: "" });
-  const [attempt, setAttempt] = import_react25.default.useState(0);
-  const frameRef = import_react25.default.useRef(null);
-  const dialogRef = import_react25.default.useRef(null);
-  import_react25.default.useEffect(() => {
+  const [state, setState] = import_react29.default.useState({ phase: "loading", frame: null, result: null, error: "" });
+  const [attempt, setAttempt] = import_react29.default.useState(0);
+  const frameRef = import_react29.default.useRef(null);
+  const dialogRef = import_react29.default.useRef(null);
+  import_react29.default.useEffect(() => {
     const previous = document.activeElement;
     dialogRef.current?.focus();
     return () => {
       if (previous?.isConnected) previous.focus?.();
     };
   }, []);
-  import_react25.default.useEffect(() => {
+  import_react29.default.useEffect(() => {
     const abort = new AbortController();
     let frame, interval, current = true, timedOut = false, stale = false;
     const timer = setTimeout(() => {
@@ -13216,49 +14359,49 @@ function VisionSelect({ controller, anchor, t: t2, onClose, onCommit, onManual }
   };
   const errorKey = `vision.error.${state.error}`;
   const errorText = state.error && (t2(errorKey) === errorKey ? t2("vision.error.model_failed") : t2(errorKey));
-  return h22(
+  return h24(
     "div",
     { className: "mv-vision-screen", onKeyDown },
-    h22(
+    h24(
       "section",
       { className: "mv-vision", role: "dialog", "aria-modal": true, "aria-label": t2("vision.title"), tabIndex: -1, ref: dialogRef },
-      h22("header", null, h22("h3", null, t2("vision.title")), h22("button", { type: "button", className: "mv-icon-btn", "aria-label": t2("btn.close"), onClick: onClose }, "✕")),
-      h22("p", { className: "mv-vision-note" }, t2("vision.notice")),
-      state.frame ? h22(
+      h24("header", null, h24("h3", null, t2("vision.title")), h24("button", { type: "button", className: "mv-icon-btn", "aria-label": t2("btn.close"), onClick: onClose }, "✕")),
+      h24("p", { className: "mv-vision-note" }, t2("vision.notice")),
+      state.frame ? h24(
         "div",
         { className: "mv-vision-image", style: { aspectRatio: `${state.frame.width}/${state.frame.height}` } },
-        h22("img", { src: state.frame.dataUrl, alt: t2("vision.imageAlt"), draggable: false }),
-        h22(
+        h24("img", { src: state.frame.dataUrl, alt: t2("vision.imageAlt"), draggable: false }),
+        h24(
           "svg",
           { viewBox: "0 0 1000 1000", preserveAspectRatio: "none", "aria-hidden": true },
-          state.result ? h22("polygon", { points: state.result.polygon.map(([lon, lat]) => `${lon * 1e3},${lat * 1e3}`).join(" "), vectorEffect: "non-scaling-stroke" }) : null,
-          h22("circle", { cx: state.frame.point[0] * 1e3, cy: state.frame.point[1] * 1e3, r: 6, vectorEffect: "non-scaling-stroke" })
+          state.result ? h24("polygon", { points: state.result.polygon.map(([lon, lat]) => `${lon * 1e3},${lat * 1e3}`).join(" "), vectorEffect: "non-scaling-stroke" }) : null,
+          h24("circle", { cx: state.frame.point[0] * 1e3, cy: state.frame.point[1] * 1e3, r: 6, vectorEffect: "non-scaling-stroke" })
         )
       ) : null,
-      h22(
+      h24(
         "p",
         { role: state.error ? "alert" : "status", "aria-live": "polite", className: state.error ? "mv-vision-error" : "mv-vision-status" },
         errorText || t2(state.phase === "loading" ? "vision.loading" : state.result?.shape === "box" ? "vision.boxReady" : "vision.ready")
       ),
-      state.result?.model ? h22("p", { className: "mv-vision-note" }, t2("vision.model", { model: state.result.model })) : null,
-      h22(
+      state.result?.model ? h24("p", { className: "mv-vision-note" }, t2("vision.model", { model: state.result.model })) : null,
+      h24(
         "div",
         { className: "mv-vision-actions" },
-        state.phase === "preview" ? h22("button", { type: "button", className: "mv-cta primary", disabled: Boolean(state.error), onClick: accept }, t2("vision.accept")) : null,
-        state.phase !== "loading" ? h22("button", { type: "button", className: "mv-cta", onClick: () => setAttempt((value) => value + 1) }, t2("vision.retry")) : null,
-        h22("button", { type: "button", className: "mv-cta", onClick: () => {
+        state.phase === "preview" ? h24("button", { type: "button", className: "mv-cta primary", disabled: Boolean(state.error), onClick: accept }, t2("vision.accept")) : null,
+        state.phase !== "loading" ? h24("button", { type: "button", className: "mv-cta", onClick: () => setAttempt((value) => value + 1) }, t2("vision.retry")) : null,
+        h24("button", { type: "button", className: "mv-cta", onClick: () => {
           frameRef.current?.release();
           onClose();
           onManual();
         } }, t2("vision.manual")),
-        h22("button", { type: "button", className: "mv-cta", onClick: onClose }, t2("vision.cancel"))
+        h24("button", { type: "button", className: "mv-cta", onClick: onClose }, t2("vision.cancel"))
       )
     )
   );
 }
 
 // src/client/ui/selection-overlay.js
-var h23 = import_react26.default.createElement;
+var h25 = import_react30.default.createElement;
 var CONFIDENCE_TIER = {
   measured: { key: "selection.confidence.high", tone: "high" },
   estimated: { key: "selection.confidence.medium", tone: "medium" },
@@ -13281,18 +14424,18 @@ function numberText(value, suffix = " m", digits = 0) {
   return `${rounded}${suffix}`;
 }
 function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t: t2, showToast, onMeasure, onSelectArea, onVisionCommit, onVisionManual }) {
-  const [card, setCard] = import_react26.default.useState(null);
-  const [busy, setBusy] = import_react26.default.useState(false);
-  const [errorLine, setErrorLine] = import_react26.default.useState("");
-  const [exporting, setExporting] = import_react26.default.useState(false);
-  const [visionOpen, setVisionOpen] = import_react26.default.useState(false);
-  const visionPendingRef = import_react26.default.useRef(false);
-  const anchorRef = import_react26.default.useRef(null);
-  const bracketRef = import_react26.default.useRef(null);
-  const chipRef = import_react26.default.useRef(null);
-  const requestRef = import_react26.default.useRef(null);
-  const validityRef = import_react26.default.useRef(null);
-  const dismiss = import_react26.default.useCallback(() => {
+  const [card, setCard] = import_react30.default.useState(null);
+  const [busy, setBusy] = import_react30.default.useState(false);
+  const [errorLine, setErrorLine] = import_react30.default.useState("");
+  const [exporting, setExporting] = import_react30.default.useState(false);
+  const [visionOpen, setVisionOpen] = import_react30.default.useState(false);
+  const visionPendingRef = import_react30.default.useRef(false);
+  const anchorRef = import_react30.default.useRef(null);
+  const bracketRef = import_react30.default.useRef(null);
+  const chipRef = import_react30.default.useRef(null);
+  const requestRef = import_react30.default.useRef(null);
+  const validityRef = import_react30.default.useRef(null);
+  const dismiss = import_react30.default.useCallback(() => {
     requestRef.current?.abort();
     requestRef.current = null;
     validityRef.current = null;
@@ -13304,11 +14447,11 @@ function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t: t2, s
     setErrorLine("");
     setVisionOpen(false);
   }, []);
-  const requestVision = import_react26.default.useCallback(() => {
+  const requestVision = import_react30.default.useCallback(() => {
     visionPendingRef.current = true;
     setVisionOpen(false);
   }, []);
-  const identify = import_react26.default.useCallback(
+  const identify = import_react30.default.useCallback(
     async (position) => {
       if (!controller) return;
       requestRef.current?.abort();
@@ -13349,7 +14492,7 @@ function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t: t2, s
     },
     [controller, t2, dismiss]
   );
-  import_react26.default.useEffect(() => {
+  import_react30.default.useEffect(() => {
     if (!apiRef) return void 0;
     identify.cancel = dismiss;
     identify.requestVision = requestVision;
@@ -13358,15 +14501,15 @@ function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t: t2, s
       if (apiRef) apiRef.current = null;
     };
   }, [apiRef, active, identify, dismiss, requestVision]);
-  import_react26.default.useEffect(() => {
+  import_react30.default.useEffect(() => {
     if (active) return;
     dismiss();
   }, [active, dismiss]);
-  import_react26.default.useEffect(() => () => {
+  import_react30.default.useEffect(() => () => {
     requestRef.current?.abort();
     if (bracketRef.current) bracketRef.current.style.display = "none";
   }, []);
-  import_react26.default.useEffect(() => {
+  import_react30.default.useEffect(() => {
     if (!active || !card) return void 0;
     const viewer = controller?.getViewer?.();
     const Cesium = controller?.getCesium?.();
@@ -13403,7 +14546,7 @@ function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t: t2, s
       }
     };
   }, [active, card, controller, dismiss]);
-  import_react26.default.useEffect(() => {
+  import_react30.default.useEffect(() => {
     if (!active) return void 0;
     const onKey = (event) => {
       if (event.key === "Escape") {
@@ -13459,32 +14602,32 @@ function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t: t2, s
   const above = factOf(card, "above_median");
   const confidenceChip = (basis) => {
     const tier = CONFIDENCE_TIER[basis] ?? CONFIDENCE_TIER.inferred;
-    return h23("span", { className: `mv-sel-conf ${tier.tone}`, title: t2(tier.key) }, t2(tier.key));
+    return h25("span", { className: `mv-sel-conf ${tier.tone}`, title: t2(tier.key) }, t2(tier.key));
   };
   const limitations = Array.isArray(card?.limitations) ? card.limitations : [];
   const radii = card?.sampling?.radii_m ?? [30, 60, 120];
   const properties = Array.isArray(card?.identity?.properties) ? card.identity.properties.slice(0, 8) : [];
   const showFootnote = limitations.includes("no_building_identity") || limitations.includes("tile_feature_only");
-  return h23(
-    import_react26.default.Fragment,
+  return h25(
+    import_react30.default.Fragment,
     null,
-    h23(
+    h25(
       "div",
       { ref: bracketRef, className: "mv-sel-anchor", style: { display: "none" }, "aria-hidden": true },
-      h23("i", { className: "c tl" }),
-      h23("i", { className: "c tr" }),
-      h23("i", { className: "c bl" }),
-      h23("i", { className: "c br" }),
-      h23("span", { className: "leader" }),
-      h23("b", { ref: chipRef, className: "chip" }, object && object.value !== null ? `≈ ${numberText(object.value, " m")}` : t2("selection.noHeight"))
+      h25("i", { className: "c tl" }),
+      h25("i", { className: "c tr" }),
+      h25("i", { className: "c bl" }),
+      h25("i", { className: "c br" }),
+      h25("span", { className: "leader" }),
+      h25("b", { ref: chipRef, className: "chip" }, object && object.value !== null ? `≈ ${numberText(object.value, " m")}` : t2("selection.noHeight"))
     ),
-    busy ? h23("div", { className: "mv-select mv-select-loading mv-glass", role: "status" }, h23("div", { className: "mv-spinner" }), h23("span", null, t2("selection.reading"))) : null,
-    errorLine !== "" ? h23(
+    busy ? h25("div", { className: "mv-select mv-select-loading mv-glass", role: "status" }, h25("div", { className: "mv-spinner" }), h25("span", null, t2("selection.reading"))) : null,
+    errorLine !== "" ? h25(
       "div",
       { className: "mv-select mv-glass" },
-      h23("div", { className: "mv-select-error" }, h23("span", null, errorLine))
+      h25("div", { className: "mv-select-error" }, h25("span", null, errorLine))
     ) : null,
-    card && visionOpen ? h23(VisionSelect, {
+    card && visionOpen ? h25(VisionSelect, {
       controller,
       anchor: anchorRef.current,
       t: t2,
@@ -13495,47 +14638,47 @@ function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t: t2, s
         getSelectionTool(controller.getViewer(), { getCesium: controller.getCesium, t: t2, showToast })?.start("lasso");
       }
     }) : null,
-    card && !visionOpen ? h23(
+    card && !visionOpen ? h25(
       "div",
       { className: "mv-select mv-glass" },
-      h23(
+      h25(
         "header",
         null,
-        h23("span", { className: "kind" }, t2("selection.resultLabel")),
-        h23(
+        h25("span", { className: "kind" }, t2("selection.resultLabel")),
+        h25(
           "button",
           { type: "button", className: "mv-icon-btn", title: t2("btn.close"), "aria-label": t2("btn.close"), onClick: dismiss },
           "✕"
         )
       ),
-      h23("h3", null, card.identity?.name ?? t2(TITLE_KEY[card.identity?.kind] ?? TITLE_KEY.tile_feature)),
-      h23(
+      h25("h3", null, card.identity?.name ?? t2(TITLE_KEY[card.identity?.kind] ?? TITLE_KEY.tile_feature)),
+      h25(
         "p",
         { className: "layer" },
         `${card.layer?.name ?? t2("selection.unknownLayer")} · ${card.point.lon.toFixed(5)}, ${card.point.lat.toFixed(5)}`
       ),
-      h23(
+      h25(
         "div",
         { className: "facts" },
-        surface ? h23(
+        surface ? h25(
           "div",
           { className: "fact" },
-          h23("span", { className: "key" }, t2("selection.surfaceHeight")),
-          h23("b", null, numberText(surface.value)),
+          h25("span", { className: "key" }, t2("selection.surfaceHeight")),
+          h25("b", null, numberText(surface.value)),
           confidenceChip("measured")
         ) : null,
-        object ? h23(
+        object ? h25(
           "div",
           { className: "fact" },
-          h23("span", { className: "key" }, t2("selection.objectHeight")),
-          h23("b", null, numberText(object.value)),
+          h25("span", { className: "key" }, t2("selection.objectHeight")),
+          h25("b", null, numberText(object.value)),
           confidenceChip(object.basis)
         ) : null,
-        above ? h23(
+        above ? h25(
           "div",
           { className: "fact" },
-          h23("span", { className: "key", title: t2("selection.aboveMedianHint") }, t2("selection.aboveMedian")),
-          h23(
+          h25("span", { className: "key", title: t2("selection.aboveMedianHint") }, t2("selection.aboveMedian")),
+          h25(
             "b",
             null,
             typeof above.value === "number" ? `${Math.round(above.value) > 0 ? "+" : ""}${Math.round(above.value)} m` : "—"
@@ -13543,41 +14686,41 @@ function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t: t2, s
           confidenceChip(above.basis)
         ) : null
       ),
-      properties.length > 0 ? h23(
+      properties.length > 0 ? h25(
         "div",
         { className: "props" },
-        h23("span", { className: "props-title" }, t2("selection.properties")),
+        h25("span", { className: "props-title" }, t2("selection.properties")),
         ...properties.map(
-          (property, index) => h23(
+          (property, index) => h25(
             "div",
             { key: `${property.name}-${index}`, className: "prop" },
-            h23("span", { title: property.name }, property.name),
-            h23("b", { title: property.value }, property.value)
+            h25("span", { title: property.name }, property.name),
+            h25("b", { title: property.value }, property.value)
           )
         )
       ) : null,
-      h23(
+      h25(
         "p",
         { className: "sampling", title: t2("selection.samplingHint") },
         t2("selection.sampling", { count: card.sampling?.count ?? 0, radii: radii.join("/") })
       ),
-      showFootnote ? h23("p", { className: "footnote" }, t2("selection.footnote")) : null,
-      h23(
+      showFootnote ? h25("p", { className: "footnote" }, t2("selection.footnote")) : null,
+      h25(
         "div",
         { className: "actions" },
-        typeof onVisionCommit === "function" ? h23("button", { type: "button", className: "mv-cta", title: t2("vision.actionHint"), onClick: () => setVisionOpen(true) }, t2("vision.action")) : null,
-        h23("button", { type: "button", className: "mv-cta", title: t2("selection.flyHint"), onClick: flyNear }, t2("selection.fly")),
-        h23("button", { type: "button", className: "mv-cta", title: t2("selection.measureHint"), onClick: measure }, t2("selection.measure")),
-        h23(
+        typeof onVisionCommit === "function" ? h25("button", { type: "button", className: "mv-cta", title: t2("vision.actionHint"), onClick: () => setVisionOpen(true) }, t2("vision.action")) : null,
+        h25("button", { type: "button", className: "mv-cta", title: t2("selection.flyHint"), onClick: flyNear }, t2("selection.fly")),
+        h25("button", { type: "button", className: "mv-cta", title: t2("selection.measureHint"), onClick: measure }, t2("selection.measure")),
+        h25(
           "button",
           { type: "button", className: "mv-cta primary", title: t2("selection.exportHint"), disabled: exporting, onClick: takeAway },
           exporting ? t2("selection.exporting") : t2("selection.takeAway")
         )
       ),
-      typeof onSelectArea === "function" ? h23(
+      typeof onSelectArea === "function" ? h25(
         "div",
         { className: "actions secondary" },
-        h23(
+        h25(
           "button",
           { type: "button", className: "mv-cta", title: t2("selection.approximate"), onClick: selectAround },
           t2("selection.areaAction")
@@ -13588,27 +14731,27 @@ function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t: t2, s
 }
 
 // src/client/ui/vector-card.js
-var import_react27 = __toESM(require("react"), 1);
-var h24 = import_react27.default.createElement;
+var import_react31 = __toESM(require("react"), 1);
+var h26 = import_react31.default.createElement;
 function VectorCard({ selection, onClose, t: t2 }) {
   if (!selection) return null;
-  return h24(
+  return h26(
     "section",
     { className: "mv-vector-card", "aria-label": t2("vector.selection") },
-    h24(
+    h26(
       "header",
       null,
-      h24("div", null, h24("span", { className: "eyebrow" }, selection.kind), h24("h3", null, selection.title)),
-      h24("button", { type: "button", className: "mv-icon-btn", title: t2("btn.close"), "aria-label": t2("btn.close"), onClick: onClose }, "✕")
+      h26("div", null, h26("span", { className: "eyebrow" }, selection.kind), h26("h3", null, selection.title)),
+      h26("button", { type: "button", className: "mv-icon-btn", title: t2("btn.close"), "aria-label": t2("btn.close"), onClick: onClose }, "✕")
     ),
-    selection.summary ? h24("p", { className: "summary" }, selection.summary) : null,
-    selection.rows?.length ? h24("dl", null, selection.rows.map(([name, value], index) => h24("div", { key: index }, h24("dt", null, name), h24("dd", null, value)))) : null,
-    h24("footer", null, t2("vector.selectedHint"))
+    selection.summary ? h26("p", { className: "summary" }, selection.summary) : null,
+    selection.rows?.length ? h26("dl", null, selection.rows.map(([name, value], index) => h26("div", { key: index }, h26("dt", null, name), h26("dd", null, value)))) : null,
+    h26("footer", null, t2("vector.selectedHint"))
   );
 }
 
 // src/client/ui/tour-bar.js
-var import_react28 = __toESM(require("react"), 1);
+var import_react32 = __toESM(require("react"), 1);
 
 // src/client/scene/tour.js
 var TOUR_MIN_DURATION = 1.6;
@@ -13653,16 +14796,16 @@ function tourDuration(fromView, toView) {
 }
 
 // src/client/ui/tour-bar.js
-var h25 = import_react28.default.createElement;
+var h27 = import_react32.default.createElement;
 function useTour({ t: t2, showToast, getCurrentView, onFlyView, onFinish }) {
-  const [state, setState] = import_react28.default.useState(null);
-  const barRef = import_react28.default.useRef(null);
-  const apiRef = import_react28.default.useRef({});
+  const [state, setState] = import_react32.default.useState(null);
+  const barRef = import_react32.default.useRef(null);
+  const apiRef = import_react32.default.useRef({});
   apiRef.current = { t: t2, showToast, getCurrentView, onFlyView, onFinish };
-  const stop = import_react28.default.useCallback(() => {
+  const stop = import_react32.default.useCallback(() => {
     setState(null);
   }, []);
-  const start = import_react28.default.useCallback(
+  const start = import_react32.default.useCallback(
     (bookmarks) => {
       const stops = buildTour(bookmarks);
       if (stops.length < TOUR_MIN_STOPS) {
@@ -13674,7 +14817,7 @@ function useTour({ t: t2, showToast, getCurrentView, onFlyView, onFinish }) {
     },
     [showToast, t2]
   );
-  import_react28.default.useEffect(() => {
+  import_react32.default.useEffect(() => {
     if (!state || !state.playing) return void 0;
     const api = apiRef.current;
     const current2 = state.stops[state.index];
@@ -13694,7 +14837,7 @@ function useTour({ t: t2, showToast, getCurrentView, onFlyView, onFinish }) {
     }, Math.round(duration * 1e3) + TOUR_DWELL_MS);
     return () => clearTimeout(timer);
   }, [state]);
-  import_react28.default.useEffect(() => {
+  import_react32.default.useEffect(() => {
     if (!state || !state.playing) return void 0;
     const onPointerDown = (event) => {
       const bar = barRef.current;
@@ -13704,7 +14847,7 @@ function useTour({ t: t2, showToast, getCurrentView, onFlyView, onFinish }) {
     document.addEventListener("pointerdown", onPointerDown, true);
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
   }, [state]);
-  import_react28.default.useEffect(() => {
+  import_react32.default.useEffect(() => {
     if (!state) return void 0;
     const onKey = (event) => {
       if (event.key === "Escape") setState(null);
@@ -13713,22 +14856,22 @@ function useTour({ t: t2, showToast, getCurrentView, onFlyView, onFinish }) {
     return () => document.removeEventListener("keydown", onKey);
   }, [state]);
   const current = state ? state.stops[state.index] : null;
-  const element = state ? h25(
+  const element = state ? h27(
     "div",
     { ref: barRef, className: "mv-tour mv-glass", role: "region", "aria-label": t2("tour.title") },
-    h25(
+    h27(
       "div",
       { className: "mv-tour-head" },
-      h25("b", null, t2("tour.title")),
-      h25("span", { className: "mv-tour-progress" }, t2("tour.progress", { index: state.index + 1, total: state.stops.length })),
-      h25("button", { type: "button", className: "mv-icon-btn", title: t2("tour.exit"), "aria-label": t2("tour.exit"), onClick: stop }, "✕")
+      h27("b", null, t2("tour.title")),
+      h27("span", { className: "mv-tour-progress" }, t2("tour.progress", { index: state.index + 1, total: state.stops.length })),
+      h27("button", { type: "button", className: "mv-icon-btn", title: t2("tour.exit"), "aria-label": t2("tour.exit"), onClick: stop }, "✕")
     ),
-    h25("p", { className: "mv-tour-caption" }, stopCaption(current, state.index, t2)),
-    h25(
+    h27("p", { className: "mv-tour-caption" }, stopCaption(current, state.index, t2)),
+    h27(
       "div",
       { className: "mv-tour-actions" },
-      h25("button", { type: "button", className: "mv-icon-btn", title: t2("tour.prev"), "aria-label": t2("tour.prev"), onClick: () => setState((previous) => previous ? { ...previous, index: stepIndex(previous.index, -1, previous.stops.length), playing: true } : null) }, "⏮"),
-      h25(
+      h27("button", { type: "button", className: "mv-icon-btn", title: t2("tour.prev"), "aria-label": t2("tour.prev"), onClick: () => setState((previous) => previous ? { ...previous, index: stepIndex(previous.index, -1, previous.stops.length), playing: true } : null) }, "⏮"),
+      h27(
         "button",
         {
           type: "button",
@@ -13737,21 +14880,21 @@ function useTour({ t: t2, showToast, getCurrentView, onFlyView, onFinish }) {
         },
         state.playing ? t2("tour.pause") : t2("tour.play")
       ),
-      h25("button", { type: "button", className: "mv-icon-btn", title: t2("tour.next"), "aria-label": t2("tour.next"), onClick: () => setState((previous) => previous ? { ...previous, index: stepIndex(previous.index, 1, previous.stops.length), playing: true } : null) }, "⏭")
+      h27("button", { type: "button", className: "mv-icon-btn", title: t2("tour.next"), "aria-label": t2("tour.next"), onClick: () => setState((previous) => previous ? { ...previous, index: stepIndex(previous.index, 1, previous.stops.length), playing: true } : null) }, "⏭")
     ),
-    h25("p", { className: "mv-tour-hint" }, t2("tour.hint"))
+    h27("p", { className: "mv-tour-hint" }, t2("tour.hint"))
   ) : null;
   return { start, stop, element };
 }
 
 // src/client/ui/scene-details.js
-var import_react29 = __toESM(require("react"), 1);
-var h26 = import_react29.default.createElement;
+var import_react33 = __toESM(require("react"), 1);
+var h28 = import_react33.default.createElement;
 function useSceneDetails({ t: t2, stats, config, layers, analysis, shaderActive }) {
-  const [focus, setFocus] = import_react29.default.useState(null);
-  const open = import_react29.default.useCallback((layerId) => setFocus({ layerId: typeof layerId === "string" ? layerId : null }), []);
-  const close = import_react29.default.useCallback(() => setFocus(null), []);
-  import_react29.default.useEffect(() => {
+  const [focus, setFocus] = import_react33.default.useState(null);
+  const open = import_react33.default.useCallback((layerId) => setFocus({ layerId: typeof layerId === "string" ? layerId : null }), []);
+  const close = import_react33.default.useCallback(() => setFocus(null), []);
+  import_react33.default.useEffect(() => {
     if (!focus) return void 0;
     const onKey = (event) => {
       if (event.key === "Escape") setFocus(null);
@@ -13761,23 +14904,23 @@ function useSceneDetails({ t: t2, stats, config, layers, analysis, shaderActive 
   }, [focus]);
   const focusedLayer = focus?.layerId ? (layers ?? []).find((layer) => layer.id === focus.layerId) ?? null : null;
   const sourceName = (list, id) => (Array.isArray(list) ? list.find((source) => source.id === id)?.name : null) ?? t2("sceneDetails.none");
-  const row = (label, value) => h26("div", { className: "mv-sd-row" }, h26("span", null, label), h26("b", null, value));
+  const row = (label, value) => h28("div", { className: "mv-sd-row" }, h28("span", null, label), h28("b", null, value));
   const layerRows = (stats?.layers ?? (layers ?? []).map((layer) => ({ id: layer.id, name: layer.name }))).filter(
     (layer) => focusedLayer === null || layer.id === focusedLayer.id
   );
-  const element = focus ? h26(
+  const element = focus ? h28(
     "div",
     { className: "mv-scene-details mv-glass", role: "dialog", "aria-label": focusedLayer ? t2("sceneDetails.layerTitle") : t2("sceneDetails.title") },
-    h26(
+    h28(
       "header",
       null,
-      h26("b", null, focusedLayer ? t2("sceneDetails.layerTitle") : t2("sceneDetails.title")),
-      h26("button", { type: "button", className: "mv-icon-btn", title: t2("btn.close"), "aria-label": t2("btn.close"), onClick: close }, "✕")
+      h28("b", null, focusedLayer ? t2("sceneDetails.layerTitle") : t2("sceneDetails.title")),
+      h28("button", { type: "button", className: "mv-icon-btn", title: t2("btn.close"), "aria-label": t2("btn.close"), onClick: close }, "✕")
     ),
-    h26(
+    h28(
       "div",
       { className: "mv-sd-section" },
-      h26("div", { className: "mv-sd-title" }, t2("sceneDetails.scene")),
+      h28("div", { className: "mv-sd-title" }, t2("sceneDetails.scene")),
       row(t2("hud.camera"), stats?.height ?? "—"),
       row(t2("hud.heading"), `${stats?.heading ?? "—"} / ${stats?.pitch ?? "—"}`),
       row(t2("layers.imagery"), sourceName(config?.imagery, config?.settings?.imagery)),
@@ -13788,17 +14931,17 @@ function useSceneDetails({ t: t2, stats, config, layers, analysis, shaderActive 
       ),
       row(t2("sceneDetails.shader"), shaderActive?.length ? String(shaderActive.length) : t2("sceneDetails.none"))
     ),
-    focusedLayer?.georefIssue ? h26("p", { className: "mv-sd-warn" }, `⚠ ${t2("layers.georefWarning")}`) : null,
-    h26(
+    focusedLayer?.georefIssue ? h28("p", { className: "mv-sd-warn" }, `⚠ ${t2("layers.georefWarning")}`) : null,
+    h28(
       "div",
       { className: "mv-sd-section" },
-      h26("div", { className: "mv-sd-title" }, focusedLayer ? t2("sceneDetails.layer") : t2("sceneDetails.layers")),
-      layerRows.length === 0 ? h26("div", { className: "mv-sd-empty" }, t2("sceneDetails.none")) : layerRows.map(
-        (layer) => h26(
+      h28("div", { className: "mv-sd-title" }, focusedLayer ? t2("sceneDetails.layer") : t2("sceneDetails.layers")),
+      layerRows.length === 0 ? h28("div", { className: "mv-sd-empty" }, t2("sceneDetails.none")) : layerRows.map(
+        (layer) => h28(
           "div",
           { key: layer.id, className: "mv-sd-layer" },
-          h26("b", null, layer.name ?? "—"),
-          h26(
+          h28("b", null, layer.name ?? "—"),
+          h28(
             "span",
             null,
             `${t2("hud.tiles")} ${formatCount(layer.tiles)} · ${t2("hud.pending")} ${formatCount(layer.pending)} · ${t2("hud.triangles")} ${formatCount(layer.triangles)} · ${t2("hud.cache")} ${formatBytes(layer.memory)}`
@@ -13811,17 +14954,85 @@ function useSceneDetails({ t: t2, stats, config, layers, analysis, shaderActive 
 }
 
 // src/client/ui/use-workbench.js
-var import_react30 = __toESM(require("react"), 1);
+var import_react34 = __toESM(require("react"), 1);
 function useWorkbenchWiring(deps) {
-  const latest = import_react30.default.useRef(deps);
+  const latest = import_react34.default.useRef(deps);
   latest.current = deps;
-  const service2 = import_react30.default.useRef(null);
+  const service2 = import_react34.default.useRef(null);
   if (!service2.current) service2.current = createWorkbenchWiring(Object.fromEntries(Object.keys(deps).map((key) => [key, (...args) => latest.current[key]?.(...args)])));
-  import_react30.default.useEffect(() => {
+  import_react34.default.useEffect(() => {
     service2.current.activate();
     return () => service2.current.dispose();
   }, []);
   return service2.current;
+}
+
+// src/client/ui/recent-dirs-menu.js
+var import_react35 = __toESM(require("react"), 1);
+var h29 = import_react35.default.createElement;
+function normalizeRecentDirectories(data, limit = 5) {
+  const list = Array.isArray(data?.directories) ? data.directories : [];
+  const entries = [];
+  for (const entry of list) {
+    const dir = typeof entry === "string" ? entry : entry?.path;
+    if (typeof dir !== "string" || dir === "") continue;
+    const named = typeof entry?.name === "string" && entry.name !== "";
+    entries.push({ dir, name: named ? entry.name : folderName(dir) });
+    if (entries.length >= limit) break;
+  }
+  return entries;
+}
+async function loadRecentDirectories(meta, fetchFn = fetch) {
+  if (typeof meta?.directoriesUrl !== "string" || meta.directoriesUrl === "") return [];
+  const response = await fetchFn(meta.directoriesUrl, { credentials: "same-origin" });
+  if (!response.ok) throw new Error("HTTP " + response.status);
+  return normalizeRecentDirectories(await response.json());
+}
+async function scanRecentDirectory(meta, dir, fetchFn = fetch) {
+  const url = `${meta.scanUrl}?token=${encodeURIComponent(meta.token)}&dir=${encodeURIComponent(dir)}`;
+  const response = await fetchFn(url, { credentials: "same-origin", headers: { "x-dsh-panel": "1" } });
+  if (!response.ok) throw new Error("HTTP " + response.status);
+  return response.json();
+}
+function RecentDirsMenuItems({ t: t2, entries, onOpen }) {
+  if (!Array.isArray(entries) || entries.length === 0) return null;
+  return h29(
+    import_react35.default.Fragment,
+    null,
+    h29("span", { className: "mv-menu-label" }, t2("menu.recentDirs")),
+    ...entries.map((entry) => h29(MenuItem, { key: entry.dir, title: entry.dir, onClick: () => onOpen(entry.dir) }, h29("span", { className: "ellipsis" }, entry.name)))
+  );
+}
+function useRecentDirectories({ openMenu, directoriesUrl, metaRef, t: t2, showToast, setOpenMenu, setBusy, setScan }) {
+  const [recentDirs, setRecentDirs] = import_react35.default.useState([]);
+  async function refreshRecentDirs() {
+    const url = metaRef.current?.directoriesUrl;
+    if (typeof url !== "string" || url === "") return;
+    try {
+      setRecentDirs(await loadRecentDirectories(metaRef.current));
+    } catch (error) {
+      setRecentDirs([]);
+      showToast(t2("toast.scanFailed", { message: message(error) }));
+    }
+  }
+  async function openRecentDirectory(dir) {
+    setOpenMenu(null);
+    setBusy(t2("toast.busyDirectory"));
+    try {
+      const data = await scanRecentDirectory(metaRef.current, dir);
+      refreshRecentDirs();
+      if (!data.items?.length) return showToast(t2("toast.scanEmpty"));
+      setScan({ dir, items: data.items });
+    } catch (error) {
+      showToast(t2("toast.scanFailed", { message: message(error) }));
+    } finally {
+      setBusy("");
+    }
+  }
+  import_react35.default.useEffect(() => {
+    if (openMenu === "data") refreshRecentDirs();
+  }, [openMenu, directoriesUrl]);
+  return { recentDirs, refreshRecentDirs, openRecentDirectory };
 }
 
 // src/client/scene/vector-import-transaction.js
@@ -13845,69 +15056,68 @@ function runVectorImport(state, viewer, draw) {
 }
 
 // src/client/viewer/ViewerSurface.js
-var h27 = import_react31.default.createElement;
+var h30 = import_react36.default.createElement;
 function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
   const fallbackT = useTranslation();
   const t2 = typeof injectedT === "function" ? injectedT : fallbackT;
   const environmentDark = useEnvironmentDark();
-  const rootRef = import_react31.default.useRef(null);
-  const globeRef = import_react31.default.useRef(null);
-  const creditRef = import_react31.default.useRef(null);
-  const menuRef = import_react31.default.useRef(null);
-  const viewerRef = import_react31.default.useRef(null);
-  const cesiumRef = import_react31.default.useRef(null);
-  const metaRef = import_react31.default.useRef(null);
-  const layersRef = import_react31.default.useRef([]);
-  const toolRef = import_react31.default.useRef("identify");
-  const profileToolRef = import_react31.default.useRef(null);
-  const measureRef = import_react31.default.useRef({ points: [], entities: [] });
-  const vectorRef = import_react31.default.useRef(null);
-  const handlerRef = import_react31.default.useRef(null);
-  const imageryRef = import_react31.default.useRef(null);
-  const overlayLayersRef = import_react31.default.useRef(null);
-  const sourcesRef = import_react31.default.useRef(null);
-  const toastTimer = import_react31.default.useRef(0);
-  const captureReadoutRef = import_react31.default.useRef(null);
-  const commandChainRef = import_react31.default.useRef(Promise.resolve());
-  const commandRef = import_react31.default.useRef(null);
-  const selectionApiRef = import_react31.default.useRef(null);
-  const accessRef = import_react31.default.useRef(null);
-  const analysisRef = import_react31.default.useRef({ operation: null, layerId: null, layerName: null, entities: [], restore: null });
-  const analysisCommandRef = import_react31.default.useRef(null);
-  const shaderEntriesRef = import_react31.default.useRef(/* @__PURE__ */ new Map());
-  const shaderTickRef = import_react31.default.useRef(null);
-  const readyGateRef = import_react31.default.useRef({ ready: false, error: null, waiters: [] });
-  const healthSeqRef = import_react31.default.useRef(0);
-  const sessionRef = import_react31.default.useRef(sessionId);
+  const rootRef = import_react36.default.useRef(null);
+  const globeRef = import_react36.default.useRef(null);
+  const creditRef = import_react36.default.useRef(null);
+  const menuRef = import_react36.default.useRef(null);
+  const viewerRef = import_react36.default.useRef(null);
+  const cesiumRef = import_react36.default.useRef(null);
+  const metaRef = import_react36.default.useRef(null);
+  const layersRef = import_react36.default.useRef([]);
+  const toolRef = import_react36.default.useRef("identify");
+  const profileToolRef = import_react36.default.useRef(null);
+  const measureRef = import_react36.default.useRef({ points: [], entities: [] });
+  const vectorRef = import_react36.default.useRef(null);
+  const handlerRef = import_react36.default.useRef(null);
+  const imageryRef = import_react36.default.useRef(null);
+  const overlayLayersRef = import_react36.default.useRef(null);
+  const sourcesRef = import_react36.default.useRef(null);
+  const toastTimer = import_react36.default.useRef(0);
+  const captureReadoutRef = import_react36.default.useRef(null);
+  const commandChainRef = import_react36.default.useRef(Promise.resolve());
+  const commandRef = import_react36.default.useRef(null);
+  const selectionApiRef = import_react36.default.useRef(null);
+  const accessRef = import_react36.default.useRef(null);
+  const analysisRef = import_react36.default.useRef({ operation: null, layerId: null, layerName: null, entities: [], restore: null });
+  const analysisCommandRef = import_react36.default.useRef(null);
+  const shaderEntriesRef = import_react36.default.useRef(/* @__PURE__ */ new Map());
+  const shaderTickRef = import_react36.default.useRef(null);
+  const readyGateRef = import_react36.default.useRef({ ready: false, error: null, waiters: [] });
+  const healthSeqRef = import_react36.default.useRef(0);
+  const sessionRef = import_react36.default.useRef(sessionId);
   sessionRef.current = sessionId;
-  const [phase, setPhase] = import_react31.default.useState("loading");
-  const [error, setError] = import_react31.default.useState("");
-  const [layers, setLayers] = import_react31.default.useState([]);
-  const [sources, setSources] = import_react31.default.useState(null);
-  const [defaults, setDefaults] = import_react31.default.useState(null);
-  const [tool, setTool] = import_react31.default.useState("identify");
-  const [fps, setFps] = import_react31.default.useState(null);
-  const [fullscreen, setFullscreen] = import_react31.default.useState(false);
-  const [stats, setStats] = import_react31.default.useState(null);
-  const [pickInfo, setPickInfo] = import_react31.default.useState(null);
-  const [measureInfo, setMeasureInfo] = import_react31.default.useState(null);
-  const [vectorSelection, setVectorSelection] = import_react31.default.useState(null);
-  const [scan, setScan] = import_react31.default.useState(null);
-  const [emptyDismissed, setEmptyDismissed] = import_react31.default.useState(false);
-  const [restoringScene, setRestoringScene] = import_react31.default.useState(false);
-  const [urlBar, setUrlBar] = import_react31.default.useState(false);
-  const [urlInput, setUrlInput] = import_react31.default.useState("");
-  const [busy, setBusy] = import_react31.default.useState("");
-  const [toast, setToast] = import_react31.default.useState("");
-  const [openMenu, setOpenMenu] = import_react31.default.useState(null);
-  const [recentDirs, setRecentDirs] = import_react31.default.useState([]);
-  const [accessRequest, setAccessRequest] = import_react31.default.useState(null);
-  const [accessBusy, setAccessBusy] = import_react31.default.useState(false);
-  const [analysis, setAnalysis] = import_react31.default.useState(null);
-  const [shaderOpen, setShaderOpen] = import_react31.default.useState(false);
-  const [showTools, setShowTools] = import_react31.default.useState(true);
-  const [shaderActive, setShaderActive] = import_react31.default.useState([]);
-  const [shaderForm, setShaderForm] = import_react31.default.useState({
+  const [phase, setPhase] = import_react36.default.useState("loading");
+  const [error, setError] = import_react36.default.useState("");
+  const [layers, setLayers] = import_react36.default.useState([]);
+  const [sources, setSources] = import_react36.default.useState(null);
+  const [defaults, setDefaults] = import_react36.default.useState(null);
+  const [tool, setTool] = import_react36.default.useState("identify");
+  const [fps, setFps] = import_react36.default.useState(null);
+  const [fullscreen, setFullscreen] = import_react36.default.useState(false);
+  const [stats, setStats] = import_react36.default.useState(null);
+  const [pickInfo, setPickInfo] = import_react36.default.useState(null);
+  const [measureInfo, setMeasureInfo] = import_react36.default.useState(null);
+  const [vectorSelection, setVectorSelection] = import_react36.default.useState(null);
+  const [scan, setScan] = import_react36.default.useState(null);
+  const [emptyDismissed, setEmptyDismissed] = import_react36.default.useState(false);
+  const [restoringScene, setRestoringScene] = import_react36.default.useState(false);
+  const [urlBar, setUrlBar] = import_react36.default.useState(false);
+  const [urlInput, setUrlInput] = import_react36.default.useState("");
+  const [busy, setBusy] = import_react36.default.useState("");
+  const [toast, setToast] = import_react36.default.useState("");
+  const [openMenu, setOpenMenu] = import_react36.default.useState(null);
+  const [accessRequest, setAccessRequest] = import_react36.default.useState(null);
+  const [accessBusy, setAccessBusy] = import_react36.default.useState(false);
+  const [analysis, setAnalysis] = import_react36.default.useState(null);
+  const [shaderOpen, setShaderOpen] = import_react36.default.useState(false);
+  const [showTools, setShowTools] = import_react36.default.useState(true);
+  const [shaderActive, setShaderActive] = import_react36.default.useState([]);
+  const [shaderForm, setShaderForm] = import_react36.default.useState({
     layerId: "",
     preset: "height-false-color",
     minHeight: "",
@@ -13919,15 +15129,15 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     waterHeight: "",
     depthMax: ""
   });
-  const [settingsOpen, setSettingsOpen] = import_react31.default.useState(false);
-  const [health, setHealth] = import_react31.default.useState(null);
-  const [terrainBusy, setTerrainBusy] = import_react31.default.useState(false);
-  const [terrainError, setTerrainError] = import_react31.default.useState("");
-  const [imageryBusy, setImageryBusy] = import_react31.default.useState(false);
-  const [meta, setMeta] = import_react31.default.useState(null);
-  const [bridgeOn, setBridgeOn] = import_react31.default.useState(false);
-  const [bridgeReload, setBridgeReload] = import_react31.default.useState(false);
-  const [bridgeEpoch, setBridgeEpoch] = import_react31.default.useState(0);
+  const [settingsOpen, setSettingsOpen] = import_react36.default.useState(false);
+  const [health, setHealth] = import_react36.default.useState(null);
+  const [terrainBusy, setTerrainBusy] = import_react36.default.useState(false);
+  const [terrainError, setTerrainError] = import_react36.default.useState("");
+  const [imageryBusy, setImageryBusy] = import_react36.default.useState(false);
+  const [meta, setMeta] = import_react36.default.useState(null);
+  const [bridgeOn, setBridgeOn] = import_react36.default.useState(false);
+  const [bridgeReload, setBridgeReload] = import_react36.default.useState(false);
+  const [bridgeEpoch, setBridgeEpoch] = import_react36.default.useState(0);
   const themeMode = sources?.settings?.theme ?? "auto";
   const resolvedDark = themeMode === "auto" ? environmentDark : themeMode === "dark";
   const showLayers = sources?.settings?.showLayers !== false;
@@ -13984,8 +15194,8 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     setLayers(layersRef.current.map((layer) => ({ id: layer.id, name: layer.name, visible: layer.visible, georefIssue: layer.georefIssue })));
     markSceneDirty();
   };
-  const saveChainRef = import_react31.default.useRef(Promise.resolve());
-  const saveSeqRef = import_react31.default.useRef(0);
+  const saveChainRef = import_react36.default.useRef(Promise.resolve());
+  const saveSeqRef = import_react36.default.useRef(0);
   const commitSources = (next, notify) => {
     const previous = sourcesRef.current;
     sourcesRef.current = next;
@@ -14062,7 +15272,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
   const proxyUrlFor = (url) => {
     const meta2 = metaRef.current;
     const parsed = new URL(url);
-    const path = parsed.pathname.replace(/^\//, "").split("/").map((part) => encodeURIComponent(part)).join("/");
+    const path = parsed.pathname.replace(/^\//, "").split("/").map((part2) => encodeURIComponent(part2)).join("/");
     return `${meta2.remoteBase}${b64url(parsed.origin)}/${path}${parsed.search}`;
   };
   const localPathToUrl = async (filePath) => {
@@ -14113,11 +15323,11 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
       syncLayers();
       setScan(null);
       void hydrateLayerKind(layer);
+      layer.framing = options.fly === false ? "preserved" : "unreferenced";
       if (georefIssue !== null) {
         if (options.fly !== false) showToast(t2("toast.notGeoreferenced"));
       } else if (options.fly !== false) {
-        void viewer.flyTo(tileset, { duration: 1.2 }).catch(() => {
-        });
+        layer.framing = frameLoadedTileset(viewer, Cesium, tileset) ? "framed" : "unavailable";
       }
       return layer;
     } finally {
@@ -14134,50 +15344,16 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
       showToast(t2("toast.loadFailed", { message: message(error2) }));
     }
   }
-  const refreshRecentDirs = async () => {
-    const url = metaRef.current?.directoriesUrl;
-    if (typeof url !== "string" || url === "") return;
-    try {
-      const response = await fetch(url, { credentials: "same-origin" });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      const list = Array.isArray(data?.directories) ? data.directories : [];
-      const entries = [];
-      for (const entry of list) {
-        const dir = typeof entry === "string" ? entry : entry?.path;
-        if (typeof dir !== "string" || dir === "") continue;
-        entries.push({ dir, name: typeof entry?.name === "string" && entry.name !== "" ? entry.name : folderName(dir) });
-        if (entries.length >= 5) break;
-      }
-      setRecentDirs(entries);
-    } catch (error2) {
-      setRecentDirs([]);
-      showToast(t2("toast.scanFailed", { message: message(error2) }));
-    }
-  };
-  async function openRecentDirectory(dir) {
-    setOpenMenu(null);
-    setBusy(t2("toast.busyDirectory"));
-    try {
-      const meta2 = metaRef.current;
-      const response = await fetch(
-        `${meta2.scanUrl}?token=${encodeURIComponent(meta2.token)}&dir=${encodeURIComponent(dir)}`,
-        { credentials: "same-origin", headers: { "x-dsh-panel": "1" } }
-      );
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      refreshRecentDirs();
-      if (!data.items || data.items.length === 0) {
-        showToast(t2("toast.scanEmpty"));
-        return;
-      }
-      setScan({ dir, items: data.items });
-    } catch (error2) {
-      showToast(t2("toast.scanFailed", { message: message(error2) }));
-    } finally {
-      setBusy("");
-    }
-  }
+  const { recentDirs, refreshRecentDirs, openRecentDirectory } = useRecentDirectories({
+    openMenu,
+    directoriesUrl: meta?.directoriesUrl,
+    metaRef,
+    t: t2,
+    showToast,
+    setOpenMenu,
+    setBusy,
+    setScan
+  });
   async function pickLocal() {
     setOpenMenu(null);
     const workspace = service("uiWorkspace");
@@ -14468,7 +15644,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     descriptor.summary = state.entities.map((entity) => entity.label?.text?.getValue?.()).filter(Boolean).join(" · ");
     vectorRef.current.refresh(descriptor);
   }
-  const agentOverlayRef = import_react31.default.useRef({
+  const agentOverlayRef = import_react36.default.useRef({
     draw: [],
     measure: [],
     drawnFeatures: 0,
@@ -14479,7 +15655,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     // Entities per command (WeakMap keeps snapshots JSON-clean).
     entityGroups: /* @__PURE__ */ new WeakMap()
   });
-  const [agentOverlayCount, setAgentOverlayCount] = import_react31.default.useState(0);
+  const [agentOverlayCount, setAgentOverlayCount] = import_react36.default.useState(0);
   const syncAgentOverlayCount = () => {
     const state = agentOverlayRef.current;
     setAgentOverlayCount(state.draw.length + state.measure.length);
@@ -14861,8 +16037,8 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
   const shaderActiveList = () => shaderEngine.activeList();
   const detachShaderForLayer = (id, restore) => shaderEngine.detachForLayer(id, restore);
   const releaseShaderTick = () => shaderEngine.releaseTick();
-  const sceneDirtyRef = import_react31.default.useRef(false);
-  const sceneRestoredRef = import_react31.default.useRef(false);
+  const sceneDirtyRef = import_react36.default.useRef(false);
+  const sceneRestoredRef = import_react36.default.useRef(false);
   const hostSceneStore = createHostSceneStore({
     getMeta: () => metaRef.current,
     loadMeta,
@@ -15027,7 +16203,8 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
       destination: Cesium.Cartesian3.fromDegrees(104, 31, 14e6),
       // The longest flight in the panel (ground → 14,000 km): give it room
       // instead of the old 1.2 s yank.
-      duration: 2.4
+      duration: 2.4,
+      ...Cesium.Matrix4?.IDENTITY ? { endTransform: Cesium.Matrix4.IDENTITY } : {}
     });
   }
   const setChromeHidden = (hidden) => {
@@ -15069,7 +16246,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     drawVectorLabels: (context, width, height) => vectorRef.current?.drawLabels(context, width, height)
   });
   const { renderSnapshot, screenshot, captureScene } = capture;
-  const selectionController = import_react31.default.useMemo(() => createSelectionController({
+  const selectionController = import_react36.default.useMemo(() => createSelectionController({
     getViewer: () => viewerRef.current,
     getCesium: () => cesiumRef.current,
     getLayers: () => layersRef.current,
@@ -15143,10 +16320,15 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     const layer = layersRef.current.find((item) => item.id === id);
     const viewer = viewerRef.current;
     const Cesium = cesiumRef.current;
-    if (!layer || !viewer) return;
+    if (!layer || !viewer) return false;
     const center = layer.tileset?.boundingSphere?.center;
     const distance = Cesium && center ? Cesium.Cartesian3.distance(viewer.camera.positionWC, center) : 0;
-    viewer.flyTo(layer.tileset, { duration: flightDuration(distance) });
+    try {
+      viewer.flyTo(layer.tileset, { duration: flightDuration(distance) });
+    } catch {
+      return false;
+    }
+    return true;
   }
   function persistOverlays(next) {
     const current = sourcesRef.current;
@@ -15330,6 +16512,20 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
   function collectSceneStatus() {
     return sceneStatus.collectSceneStatus();
   }
+  const peekLiveSelection = () => peekSelection(viewerRef.current);
+  const surfaceId = useViewerSurfaceExtension({
+    sessionId,
+    docked,
+    viewerRef,
+    cesiumRef,
+    layersRef,
+    getSelection: peekLiveSelection,
+    flyToLayer,
+    flyToView: (view) => flyToBookmark(viewerRef.current, cesiumRef.current, view),
+    setLayerVisible,
+    loadTileset,
+    subscribeViewerReady: (callback) => onViewerReady(viewerRef, callback)
+  });
   const commandBridge = createCommandBridge({
     getCesium: () => cesiumRef.current,
     getViewer: () => viewerRef.current,
@@ -15337,6 +16533,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     getLayers: () => layersRef.current,
     getMeta: () => metaRef.current,
     getAgentOverlays: () => agentOverlayRef.current,
+    getSelection: peekLiveSelection,
     t: t2,
     findLayer,
     normalizeAccessRequest,
@@ -15367,7 +16564,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
   });
   const runCommand = (action, args = {}, session = null) => commandBridge.runCommand(action, args, session);
   commandRef.current = runCommand;
-  import_react31.default.useEffect(() => {
+  import_react36.default.useEffect(() => {
     if (!sessionId || !meta?.bridgeUrl) return void 0;
     const bridgeSession = sessionId;
     const endpoint = `${meta.bridgeUrl}?token=${encodeURIComponent(meta.token)}&session=${encodeURIComponent(bridgeSession)}`;
@@ -15459,7 +16656,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
       }
     };
   }, [sessionId, meta, bridgeEpoch]);
-  import_react31.default.useEffect(
+  import_react36.default.useEffect(
     () => () => {
       const current = accessRef.current;
       if (!current) return;
@@ -15469,7 +16666,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     },
     []
   );
-  import_react31.default.useEffect(() => {
+  import_react36.default.useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
@@ -15512,6 +16709,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
           contextOptions: { webgl: { preserveDrawingBuffer: false } }
         });
         viewerRef.current = viewer;
+        announceViewerReady(viewerRef, viewer);
         vectorRef.current = createVectorInteraction({
           Cesium,
           viewer,
@@ -15597,7 +16795,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
       layersRef.current = [];
     };
   }, []);
-  import_react31.default.useEffect(() => {
+  import_react36.default.useEffect(() => {
     if (phase !== "ready" || sceneRestoredRef.current) return void 0;
     if (typeof sessionId !== "string" || sessionId === "") return void 0;
     sceneRestoredRef.current = true;
@@ -15611,7 +16809,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
       cancelled = true;
     };
   }, [phase, sessionId]);
-  import_react31.default.useEffect(() => {
+  import_react36.default.useEffect(() => {
     const timer = setInterval(() => {
       if (sceneDirtyRef.current) saveSceneSnapshot();
     }, 3e3);
@@ -15629,7 +16827,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
-  import_react31.default.useEffect(() => {
+  import_react36.default.useEffect(() => {
     if (!openMenu) return void 0;
     const close = (event) => {
       if (!menuRef.current?.contains(event.target)) setOpenMenu(null);
@@ -15637,10 +16835,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     document.addEventListener("pointerdown", close, true);
     return () => document.removeEventListener("pointerdown", close, true);
   }, [openMenu]);
-  import_react31.default.useEffect(() => {
-    if (openMenu === "data") refreshRecentDirs();
-  }, [openMenu, meta?.directoriesUrl]);
-  import_react31.default.useEffect(() => {
+  import_react36.default.useEffect(() => {
     if (phase !== "ready") return void 0;
     const element = globeRef.current;
     if (!element || typeof ResizeObserver === "undefined") return void 0;
@@ -15653,7 +16848,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     observer.observe(element);
     return () => observer.disconnect();
   }, [phase]);
-  import_react31.default.useEffect(() => {
+  import_react36.default.useEffect(() => {
     const onChange = () => {
       setFullscreen(document.fullscreenElement === rootRef.current);
       try {
@@ -15664,7 +16859,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     document.addEventListener("fullscreenchange", onChange);
     return () => document.removeEventListener("fullscreenchange", onChange);
   }, []);
-  import_react31.default.useEffect(() => {
+  import_react36.default.useEffect(() => {
     if (phase !== "ready") return void 0;
     const viewer = viewerRef.current;
     if (!viewer) return void 0;
@@ -15717,7 +16912,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
       canvas.removeEventListener("webglcontextrestored", onRestored);
     };
   }, [phase]);
-  import_react31.default.useEffect(() => {
+  import_react36.default.useEffect(() => {
     if (!scan) return void 0;
     const onKey = (event) => {
       if (event.key === "Escape") setScan(null);
@@ -15726,7 +16921,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     return () => document.removeEventListener("keydown", onKey);
   }, [scan]);
   const measureMode = tool === "distance" || tool === "area" || tool === "height" || tool === "profile";
-  import_react31.default.useEffect(() => {
+  import_react36.default.useEffect(() => {
     if (!measureMode) return void 0;
     const onKey = (event) => {
       if (event.key === "Escape") finishMeasure();
@@ -15734,7 +16929,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [measureMode]);
-  import_react31.default.useEffect(() => {
+  import_react36.default.useEffect(() => {
     if (phase !== "ready") return void 0;
     let lastKey = "";
     const timer = setInterval(() => {
@@ -15746,7 +16941,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     }, 1e3);
     return () => clearInterval(timer);
   }, [phase]);
-  import_react31.default.useEffect(() => {
+  import_react36.default.useEffect(() => {
     const viewer = viewerRef.current;
     const Cesium = cesiumRef.current;
     if (phase !== "ready" || !viewer || !Cesium) return;
@@ -15755,12 +16950,12 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = resolvedDark;
     viewer.scene.requestRender?.();
   }, [phase, resolvedDark]);
-  const button = (label, onClick, active, extra, title) => h27(
+  const button = (label, onClick, active, extra, title) => h30(
     "button",
     { type: "button", className: `mv-btn${active ? " on" : ""}${extra ? ` ${extra}` : ""}`, onClick, title },
     label
   );
-  const iconButton = (icon, title, onClick, active) => h27(
+  const iconButton = (icon, title, onClick, active) => h30(
     "button",
     {
       type: "button",
@@ -15772,11 +16967,11 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     },
     icon
   );
-  const menu = (id, label, items, active) => h27(
+  const menu = (id, label, items, active) => h30(
     "div",
     { key: id, className: "mv-menu" },
     button(`${label} ▾`, () => setOpenMenu(openMenu === id ? null : id), active),
-    openMenu === id ? h27("div", { className: "mv-menu-panel mv-glass" }, items) : null
+    openMenu === id ? h30("div", { className: "mv-menu-panel mv-glass" }, items) : null
   );
   const status = busy || (phase === "loading" ? t2("panel.status.loading") : t2("panel.status.ready"));
   const hudLabels = {
@@ -15798,7 +16993,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     t: t2,
     shaderCompare: (layer, enabled) => shaderEngine.compare(layer, enabled)
   });
-  return h27(
+  return h30(
     "div",
     {
       ref: rootRef,
@@ -15824,42 +17019,32 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
         );
       }
     },
-    h27("style", { key: "css" }, CSS),
-    h27("div", { key: "globe", ref: globeRef, className: "mv-globe" }),
-    activeImagery?.credit ? h27("div", { key: "attr", className: "mv-attr" }, `${t2("credit.imagery")} © ${activeImagery.credit}`) : null,
-    h27("div", { key: "credits", ref: creditRef, className: "mv-credits" }),
-    h27(Compass, { key: "compass", getViewer: () => viewerRef.current, t: t2 }),
-    h27(
+    h30("style", { key: "css" }, CSS),
+    h30("div", { key: "globe", ref: globeRef, className: "mv-globe" }),
+    h30(CanvasOverlayHost, { key: "ext-overlay", surfaceId, sessionId, docked, t: t2 }),
+    activeImagery?.credit ? h30("div", { key: "attr", className: "mv-attr" }, `${t2("credit.imagery")} © ${activeImagery.credit}`) : null,
+    h30("div", { key: "credits", ref: creditRef, className: "mv-credits" }),
+    h30(Compass, { key: "compass", getViewer: () => viewerRef.current, t: t2 }),
+    h30(
       "div",
       { key: "top", className: "mv-top" },
-      h27(
+      h30(
         "div",
         { className: "mv-brand mv-glass" },
-        h27(ViewerIcon, { size: 18 }),
-        h27("b", null, t2("panel.title")),
-        h27("span", null, status)
+        h30(ViewerIcon, { size: 18 }),
+        h30("b", null, t2("panel.title")),
+        h30("span", null, status)
       ),
-      h27(
+      h30(
         "div",
         { ref: menuRef, className: "mv-actions mv-glass" },
         menu(
           "data",
           t2("btn.data"),
           [
-            h27(MenuItem, { key: "local", onClick: pickLocal }, t2("btn.openLocal")),
-            recentDirs.length ? h27(
-              import_react31.default.Fragment,
-              { key: "recent" },
-              h27("span", { className: "mv-menu-label" }, t2("menu.recentDirs")),
-              ...recentDirs.map(
-                (entry) => h27(
-                  MenuItem,
-                  { key: entry.dir, title: entry.dir, onClick: () => openRecentDirectory(entry.dir) },
-                  h27("span", { className: "ellipsis" }, entry.name)
-                )
-              )
-            ) : null,
-            agentOverlayCount > 0 ? h27(
+            h30(MenuItem, { key: "local", onClick: pickLocal }, t2("btn.openLocal")),
+            h30(RecentDirsMenuItems, { key: "recent", t: t2, entries: recentDirs, onOpen: openRecentDirectory }),
+            agentOverlayCount > 0 ? h30(
               MenuItem,
               {
                 key: "clearAgent",
@@ -15871,7 +17056,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
               },
               t2("menu.clearAgent")
             ) : null,
-            h27(
+            h30(
               MenuItem,
               {
                 key: "url",
@@ -15882,7 +17067,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
               },
               t2("btn.openUrl")
             ),
-            h27(
+            h30(
               MenuItem,
               {
                 key: "report",
@@ -15898,8 +17083,8 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
               },
               t2("menu.report")
             ),
-            h27("i", { key: "sep", className: "mv-sep", style: { width: "auto", height: ".5px", margin: "4px 8px" } }),
-            h27(
+            h30("i", { key: "sep", className: "mv-sep", style: { width: "auto", height: ".5px", margin: "4px 8px" } }),
+            h30(
               MenuItem,
               {
                 key: "clear",
@@ -15914,8 +17099,8 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
             )
           ]
         ),
-        h27("i", { key: "s1", className: "mv-sep" }),
-        h27(ToolbarQuick, {
+        h30("i", { key: "s1", className: "mv-sep" }),
+        h30(ToolbarQuick, {
           t: t2,
           showLayers,
           showTools,
@@ -15924,13 +17109,13 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
           button
         }),
         iconButton(
-          h27(HudIcon),
+          h30(HudIcon),
           showHud ? t2("btn.hudHide") : t2("btn.hudShow"),
           () => updateSettings({ showHud: !showHud }),
           showHud
         ),
         iconButton(
-          h27(ShaderIcon),
+          h30(ShaderIcon),
           shaderOpen ? t2("btn.shaderHide") : t2("btn.shaderShow"),
           () => setShaderOpen((value) => !value),
           shaderOpen
@@ -15942,21 +17127,21 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
         // narrow panel the text labels were what wrapped the toolbar onto a
         // second row. The four dropdown menus keep their text labels because a
         // bare icon does not tell the user what the menu contains.
-        iconButton(h27(ScreenshotIcon), t2("btn.screenshot"), screenshot),
-        sessionId ? iconButton(h27(AskAgentIcon), t2("btn.askAgent"), askAgent) : null,
-        iconButton(h27(ResetIcon), t2("btn.reset"), resetView),
+        iconButton(h30(ScreenshotIcon), t2("btn.screenshot"), screenshot),
+        sessionId ? iconButton(h30(AskAgentIcon), t2("btn.askAgent"), askAgent) : null,
+        iconButton(h30(ResetIcon), t2("btn.reset"), resetView),
         // Only the main panel offers "open beside chat"; the docked tab is
         // already beside the conversation.
         docked ? null : button(t2("btn.beside"), openBeside),
         // Single fullscreen entry point for both mounts (DOM Fullscreen API).
         // Expanding the sidebar is DSH's own feature, so the duplicate
         // "maximize sidebar" action is gone.
-        iconButton(h27(FullscreenIcon), fullscreen ? t2("btn.fullscreenExit") : t2("btn.fullscreenTitle"), toggleDomFullscreen, fullscreen),
-        h27("i", { key: "s3", className: "mv-sep" }),
-        h27(ToolbarMenus, { t: t2, themeMode, resolvedDark, openMenu, setOpenMenu, setTheme, setSettingsOpen })
+        iconButton(h30(FullscreenIcon), fullscreen ? t2("btn.fullscreenExit") : t2("btn.fullscreenTitle"), toggleDomFullscreen, fullscreen),
+        h30("i", { key: "s3", className: "mv-sep" }),
+        h30(ToolbarMenus, { t: t2, themeMode, resolvedDark, openMenu, setOpenMenu, setTheme, setSettingsOpen })
       )
     ),
-    urlBar ? h27(UrlBar, {
+    urlBar ? h30(UrlBar, {
       key: "urlbar",
       value: urlInput,
       placeholder: t2("urlbar.placeholder"),
@@ -15965,7 +17150,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
       onSubmit: submitUrl,
       onClose: () => setUrlBar(false)
     }) : null,
-    shaderOpen ? h27(ShaderWorkbench, {
+    shaderOpen ? h30(ShaderWorkbench, {
       key: "shader",
       t: t2,
       layers,
@@ -15988,7 +17173,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
       onResetAll: workbench.resetAll
     }) : null,
     // v1.7 P0: 指认 card + corner brackets (panel-only) and the tour bar.
-    h27(SelectionOverlay, {
+    h30(SelectionOverlay, {
       key: "selection",
       active: tool === "identify",
       apiRef: selectionApiRef,
@@ -16012,8 +17197,11 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
     }),
     tour.element,
     sceneDetails.element,
-    h27(RightStack, {
+    h30(RightStack, {
       t: t2,
+      surfaceId,
+      sessionId,
+      docked,
       analysis,
       onCloseAnalysis: () => clearAnalysis(),
       showLayers,
@@ -16099,13 +17287,13 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
         }
       }
     }),
-    phase === "ready" && layers.length === 0 && !emptyDismissed && !restoringScene ? h27(
+    phase === "ready" && layers.length === 0 && !emptyDismissed && !restoringScene ? h30(
       "div",
       { key: "empty", className: "mv-overlay" },
-      h27(
+      h30(
         "div",
         { className: "mv-empty" },
-        h27(
+        h30(
           "button",
           {
             type: "button",
@@ -16116,35 +17304,35 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
           },
           "✕"
         ),
-        h27(ViewerIcon, { size: 30 }),
-        h27("h2", null, t2("panel.empty.title")),
-        h27("p", null, t2("panel.empty.body")),
-        h27(
+        h30(ViewerIcon, { size: 30 }),
+        h30("h2", null, t2("panel.empty.title")),
+        h30("p", null, t2("panel.empty.body")),
+        h30(
           "div",
           { className: "buttons" },
-          h27("button", { type: "button", className: "mv-cta primary", onClick: pickLocal }, t2("panel.empty.local")),
-          h27("button", { type: "button", className: "mv-cta", onClick: () => setUrlBar(true) }, t2("panel.empty.url"))
+          h30("button", { type: "button", className: "mv-cta primary", onClick: pickLocal }, t2("panel.empty.local")),
+          h30("button", { type: "button", className: "mv-cta", onClick: () => setUrlBar(true) }, t2("panel.empty.url"))
         )
       )
     ) : null,
-    phase === "loading" ? h27("div", { key: "loading", className: "mv-overlay dim", role: "status" }, h27("div", { className: "mv-empty" }, h27(LoadingGlobe), h27("p", null, t2("panel.status.loading")))) : null,
-    phase === "error" ? h27(
+    phase === "loading" ? h30("div", { key: "loading", className: "mv-overlay dim", role: "status" }, h30("div", { className: "mv-empty" }, h30(LoadingGlobe), h30("p", null, t2("panel.status.loading")))) : null,
+    phase === "error" ? h30(
       "div",
       { key: "error", className: "mv-overlay dim" },
-      h27(
+      h30(
         "div",
         { className: "mv-empty" },
-        h27("h2", null, "⚠"),
-        h27("p", null, error),
-        h27("div", { className: "buttons" }, h27("button", { type: "button", className: "mv-cta", onClick: () => location.reload() }, t2("btn.retry")))
+        h30("h2", null, "⚠"),
+        h30("p", null, error),
+        h30("div", { className: "buttons" }, h30("button", { type: "button", className: "mv-cta", onClick: () => location.reload() }, t2("btn.retry")))
       )
     ) : null,
-    stats && showHud ? h27(StatusHud, { key: "hud", fps, stats, viewerRef, cesiumRef, labels: hudLabels, readoutRef: captureReadoutRef, detailed: hudDetailed }) : null,
-    measureInfo ? h27(
+    stats && showHud ? h30(StatusHud, { key: "hud", fps, stats, viewerRef, cesiumRef, labels: hudLabels, readoutRef: captureReadoutRef, detailed: hudDetailed }) : null,
+    measureInfo ? h30(
       "div",
       { key: "measure", className: "mv-measure mv-glass" },
-      h27("span", { className: "text" }, measureInfo.text),
-      h27(
+      h30("span", { className: "text" }, measureInfo.text),
+      h30(
         "button",
         {
           type: "button",
@@ -16156,49 +17344,49 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
         measureMode ? t2("measure.end") : t2("tool.clear")
       )
     ) : null,
-    h27(VectorCard, { key: "vector-selection", selection: vectorSelection, onClose: () => vectorRef.current?.clearSelection(), t: t2 }),
-    pickInfo && !vectorSelection ? h27(
+    h30(VectorCard, { key: "vector-selection", selection: vectorSelection, onClose: () => vectorRef.current?.clearSelection(), t: t2 }),
+    pickInfo && !vectorSelection ? h30(
       "div",
       { key: "pick", className: "mv-pick mv-glass" },
-      h27(
+      h30(
         "header",
         null,
-        h27("span", null, pickInfo.title),
-        h27(
+        h30("span", null, pickInfo.title),
+        h30(
           "button",
           { type: "button", className: "mv-icon-btn", onClick: () => setPickInfo(null), title: t2("btn.close") },
           "✕"
         )
       ),
-      h27(
+      h30(
         "table",
         null,
-        h27(
+        h30(
           "tbody",
           null,
-          pickInfo.rows.map(([name, value]) => h27("tr", { key: name }, h27("td", null, name), h27("td", null, value)))
+          pickInfo.rows.map(([name, value]) => h30("tr", { key: name }, h30("td", null, name), h30("td", null, value)))
         )
       )
     ) : null,
-    toast ? h27("div", { key: "toast", className: "mv-toast" }, toast) : null,
-    scan ? h27(
+    toast ? h30("div", { key: "toast", className: "mv-toast" }, toast) : null,
+    scan ? h30(
       "div",
       { key: "scan", className: "mv-modal", onPointerDown: (event) => event.target === event.currentTarget && setScan(null) },
-      h27(
+      h30(
         "div",
         { className: "mv-dialog" },
-        h27(
+        h30(
           "header",
           null,
-          h27("b", null, t2("layers.title")),
-          h27("span", { className: "path", style: { fontWeight: 400, color: "var(--mv-dim)" } }, scan.dir),
-          h27("button", { type: "button", className: "mv-icon-btn", onClick: () => setScan(null), title: t2("btn.close") }, "✕")
+          h30("b", null, t2("layers.title")),
+          h30("span", { className: "path", style: { fontWeight: 400, color: "var(--mv-dim)" } }, scan.dir),
+          h30("button", { type: "button", className: "mv-icon-btn", onClick: () => setScan(null), title: t2("btn.close") }, "✕")
         ),
-        h27(
+        h30(
           "div",
           { className: "body" },
           scan.items.map(
-            (item) => h27(
+            (item) => h30(
               "button",
               {
                 key: item.url,
@@ -16210,13 +17398,13 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
                   path: joinLocalPath(scan.dir, item.name)
                 })
               },
-              h27("span", null, item.name)
+              h30("span", null, item.name)
             )
           )
         )
       )
     ) : null,
-    health ? h27(HealthDialog, {
+    health ? h30(HealthDialog, {
       key: "health",
       state: health,
       messages: t2,
@@ -16232,7 +17420,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
         }
       }
     }) : null,
-    settingsOpen && sources && defaults ? h27(SourcesDialog, {
+    settingsOpen && sources && defaults ? h30(SourcesDialog, {
       key: "settings",
       config: sources,
       defaults,
@@ -16246,7 +17434,7 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
       onSave: saveSources,
       onClose: () => setSettingsOpen(false)
     }) : null,
-    accessRequest ? h27(PathAccessDialog, {
+    accessRequest ? h30(PathAccessDialog, {
       key: "access",
       request: accessRequest,
       busy: accessBusy,
@@ -16254,179 +17442,23 @@ function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
       onAllow: allowPathAccess,
       onDeny: () => settleAccess({ allowed: false, message: t2("access.denied") })
     }) : null,
-    imageryBusy || terrainBusy ? h27("div", { key: "busy", className: "mv-measure mv-glass", style: { bottom: "44px" } }, t2("toast.loadingData")) : null
+    imageryBusy || terrainBusy ? h30("div", { key: "busy", className: "mv-measure mv-glass", style: { bottom: "44px" } }, t2("toast.loadingData")) : null
   );
 }
 
 // src/client/ui/layout.js
-var h28 = import_react32.default.createElement;
+var h31 = import_react37.default.createElement;
 function ViewerPanel(props) {
-  return h28(ViewerSurface, { t: props.t, sessionId: null, docked: false });
+  return h31(ViewerSurface, { t: props.t, sessionId: null, docked: false });
 }
 function EarthTabBody(props) {
   const info = typeof props.useTabInfo === "function" ? props.useTabInfo() : null;
   const sessionId = props.sessionId ?? info?.tab?.sessionId ?? info?.sessionId ?? null;
-  return h28(ViewerSurface, { t: props.t, sessionId, docked: true });
-}
-
-// src/client/ui/tool-row.js
-var import_react33 = __toESM(require("react"), 1);
-var h29 = import_react33.default.createElement;
-function HeaderButton(props) {
-  const fallbackT = useTranslation();
-  const t2 = typeof props.t === "function" ? props.t : fallbackT;
-  const [hover, setHover] = import_react33.default.useState(false);
-  return h29(
-    "button",
-    {
-      type: "button",
-      title: t2("header.open"),
-      "aria-label": t2("header.open"),
-      style: {
-        appearance: "none",
-        border: 0,
-        padding: 0,
-        margin: 0,
-        flex: "none",
-        width: 26,
-        height: 26,
-        borderRadius: 7,
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        cursor: "pointer",
-        color: "inherit",
-        background: hover ? "rgba(127,127,127,.16)" : "transparent",
-        opacity: hover ? 1 : 0.82
-      },
-      onClick: () => props.onOpen?.(props.sessionId),
-      onMouseEnter: () => setHover(true),
-      onMouseLeave: () => setHover(false)
-    },
-    h29(ViewerIcon, { size: 16 })
-  );
-}
-var ensureToolCss = () => {
-  if (typeof document === "undefined") return;
-  const id = "@cveo/dsh-digital-earth/tool-row.css";
-  if (document.querySelector(`style[data-plugin-css="${id}"]`)) return;
-  const tag = document.createElement("style");
-  tag.dataset.plugin = "@cveo/dsh-digital-earth";
-  tag.dataset.pluginCss = id;
-  tag.textContent = TOOL_CSS;
-  document.head.appendChild(tag);
-};
-var openEarthPanel = () => {
-  try {
-    const rightbar = service("sidebarRight");
-    if (rightbar && typeof rightbar.openTab === "function") {
-      rightbar.openTab("digital-earth");
-      return;
-    }
-  } catch {
-  }
-  service("layout")?.selectPanel?.("digital-earth");
-};
-var resultFirstLine = (block) => {
-  const content = Array.isArray(block?.content) ? block.content : [];
-  for (const part of content) {
-    if (part?.type !== "text" || typeof part.text !== "string") continue;
-    const line = part.text.split("\n").find((item) => item.trim() !== "");
-    if (line !== void 0) return line.trim();
-  }
-  return "";
-};
-var SCENE_ACTION_KEYS = {
-  status: "tool.action.status",
-  list: "tool.action.list",
-  load: "tool.action.load",
-  remove: "tool.action.remove",
-  visible: "tool.action.visible",
-  basemap: "tool.action.basemap",
-  terrain: "tool.action.terrain",
-  fly: "tool.action.fly",
-  reset: "tool.action.reset",
-  pick: "tool.action.pick",
-  inspect: "tool.action.inspect",
-  report: "tool.action.report"
-};
-var TOOL_SUMMARY_KEYS = {
-  earth_capture: "tool.action.capture",
-  earth_draw: "tool.action.draw",
-  earth_measure: "tool.action.measure",
-  earth_analyze: "tool.action.analyze",
-  earth_shader: "tool.action.shader"
-};
-var AUTO_OPENED_CALLS = /* @__PURE__ */ new Set();
-function EarthToolRow({ toolName, phase, block, callId }) {
-  const t2 = useTranslation();
-  const openedRef = import_react33.default.useRef(false);
-  import_react33.default.useEffect(() => {
-    if (phase === "result" || openedRef.current) return;
-    if (typeof callId === "string" && AUTO_OPENED_CALLS.has(callId)) return;
-    if (!readAutoOpen()) return;
-    const rightbar = service("sidebarRight");
-    if (!rightbar || typeof rightbar.openTab !== "function") return;
-    openedRef.current = true;
-    try {
-      const alreadyOpen = rightbar.isExpanded?.() === true && rightbar.active?.()?.kind === "digital-earth";
-      if (!alreadyOpen) rightbar.openTab("digital-earth");
-      if (typeof callId === "string") AUTO_OPENED_CALLS.add(callId);
-    } catch {
-    }
-  }, [phase, callId]);
-  const [thumbUrl, setThumbUrl] = import_react33.default.useState("");
-  import_react33.default.useEffect(() => {
-    if (toolName !== "earth_capture" || phase !== "result" || block?.isError === true) return void 0;
-    const content = Array.isArray(block?.content) ? block.content : [];
-    const text = content.filter((part) => part?.type === "text" && typeof part.text === "string").map((part) => part.text).join("\n");
-    const match = /Captured image:\s*(.+)/.exec(text);
-    const file = match === null ? "" : String(match[1]).trim().split(/[\\/]/).pop();
-    if (file === "") return void 0;
-    let cancelled = false;
-    loadMeta().then((meta) => {
-      if (cancelled) return;
-      if (typeof meta?.filesUrl !== "string" || meta.filesUrl === "") return;
-      setThumbUrl(`${meta.filesUrl}${encodeURIComponent(file)}`);
-    }).catch(() => {
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [toolName, phase, block]);
-  const action = toolName === "earth_scene" ? toolArg(block, "action") : "";
-  const state = phase === "result" ? block?.isError === true ? "error" : "ok" : "live";
-  const failure = state === "error" ? resultFirstLine(block) : "";
-  const summaryKey = toolName === "earth_scene" ? SCENE_ACTION_KEYS[action] ?? "tool.action.generic" : TOOL_SUMMARY_KEYS[toolName] ?? "tool.action.generic";
-  const summary = failure !== "" ? failure : t2(summaryKey);
-  return h29(
-    "div",
-    { className: "mv-toolrow", "data-state": state, "data-tool": toolName },
-    h29("span", { className: "glyph", "aria-hidden": true }, h29(ViewerIcon, { size: 14 })),
-    h29("span", { className: "title" }, t2("panel.title")),
-    h29("span", { className: "sep", "aria-hidden": true }),
-    h29("span", { className: "summary", title: failure !== "" ? failure : void 0 }, summary),
-    thumbUrl === "" ? null : h29(
-      "a",
-      {
-        className: "thumb",
-        href: thumbUrl,
-        target: "_blank",
-        rel: "noopener noreferrer",
-        title: t2("tool.thumbOpen")
-      },
-      h29("img", { src: thumbUrl, alt: "", loading: "lazy" })
-    ),
-    h29(
-      "button",
-      { type: "button", className: "open", title: t2("tool.openTip"), onClick: openEarthPanel },
-      t2("tool.open")
-    )
-  );
+  return h31(ViewerSurface, { t: props.t, sessionId, docked: true });
 }
 
 // src/client/plugin.js
-var h30 = import_react34.default.createElement;
+var h32 = import_react38.default.createElement;
 var plugin = {
   inject: ["slots", "uiWorkspace", "locale", "theme"],
   apply(ctx) {
@@ -16477,7 +17509,7 @@ var plugin = {
       "conversation.session.header.utilities",
       () => ctx.slots.register(
         { name: "conversation.session.header.utilities", id: "digital-earth-open", order: -1, locale: NS },
-        (props) => h30(HeaderButton, { ...props, onOpen: openEarthPanel })
+        (props) => h32(HeaderButton, { ...props, onOpen: openEarthPanel })
       )
     );
     ctx.inject(["betterSidebar"], (betterScope) => {
@@ -16488,12 +17520,12 @@ var plugin = {
           id: "dsh-digital-earth",
           title: () => translate2("panel.title"),
           description: () => translate2("panel.description"),
-          icon: (size) => h30(ViewerIcon, { size }),
+          icon: (size) => h32(ViewerIcon, { size }),
           order: 15,
           // One Digital Earth pane per session: clicking the start-page card
           // again should focus the existing tab, never stack duplicates.
           single: true,
-          component: ({ scope: tabScope }) => h30(EarthTabBody, { t: translate2, sessionId: tabScope?.sessionId ?? null })
+          component: ({ scope: tabScope }) => h32(EarthTabBody, { t: translate2, sessionId: tabScope?.sessionId ?? null })
         }),
         "dsh-digital-earth: better-sidebar tab"
       );
@@ -16506,6 +17538,9 @@ var plugin = {
       yield ctx.slots.register({ name: "tool.call.toolview", key: "earth_analyze", locale: NS }, EarthToolRow);
       yield ctx.slots.register({ name: "tool.call.toolview", key: "earth_shader", locale: NS }, EarthToolRow);
     });
+    if (typeof ctx.provide === "function") {
+      ctx.effect(() => ctx.provide("digitalEarthClient", digitalEarthClientApi), "digital-earth: client extension service");
+    }
   }
 };
 var inject = plugin.inject;

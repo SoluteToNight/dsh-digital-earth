@@ -7,6 +7,7 @@ import { promises as fs } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { DIRECTORIES_FILE, MAX_RECENT_DIRECTORIES } from './constants.js'
 import { isSafeOpenedDirectory, realPathOr } from './paths.js'
+import { authorizeAllowedDirectory, samePath } from './local-resolve.js'
 import { sendJson } from './http.js'
 import { writeJsonAtomic } from './fs-util.js'
 
@@ -21,13 +22,17 @@ import { writeJsonAtomic } from './fs-util.js'
 /**
  * Test seam: pure merge for the remembered-folder list. The new entry becomes
  * the newest item, a duplicate path keeps only its newest position, and the
- * result is capped at `max`. Neither argument is mutated.
+ * result is capped at `max`. Neither argument is mutated. `realPath` (the
+ * folder's real path at authorization time) is carried through when present;
+ * entries written by older builds simply lack it.
  */
 export function mergeRecentDirectories(list, entry, max = MAX_RECENT_DIRECTORIES) {
   const entries = []
   if (entry !== null && typeof entry === 'object' && typeof entry.path === 'string' && entry.path.trim() !== '') {
     const at = typeof entry.at === 'string' && entry.at !== '' ? entry.at : new Date().toISOString()
-    entries.push({ path: entry.path.trim(), at })
+    const fresh = { path: entry.path.trim(), at }
+    if (typeof entry.realPath === 'string' && entry.realPath.trim() !== '') fresh.realPath = entry.realPath.trim()
+    entries.push(fresh)
   }
   if (Array.isArray(list)) entries.push(...list)
   return sanitizeRecentDirectories(entries, max)
@@ -44,7 +49,11 @@ function sanitizeRecentDirectories(entries, max = MAX_RECENT_DIRECTORIES) {
     const path = item.path.trim()
     if (seen.has(path)) continue
     seen.add(path)
-    clean.push({ path, at: typeof item.at === 'string' ? item.at : '' })
+    const entry = { path, at: typeof item.at === 'string' ? item.at : '' }
+    // Older directories.json entries have no realPath: keep reading them (the
+    // page still lists them), but restore() will not trust them.
+    if (typeof item.realPath === 'string' && item.realPath.trim() !== '') entry.realPath = item.realPath.trim()
+    clean.push(entry)
     if (clean.length >= limit) break
   }
   return clean
@@ -102,23 +111,34 @@ export function createRecentDirectories(allowedDirs) {
   // call time so the queued write persists exactly the list that gesture saw.
   let persistChain = Promise.resolve()
 
-  const rememberDirectory = (directory) => {
-    recentDirectories = mergeRecentDirectories(recentDirectories, { path: directory, at: new Date().toISOString() })
+  const rememberDirectory = (directory, realPath) => {
+    const entry = { path: directory, at: new Date().toISOString() }
+    // The fingerprint survives the restart with the entry; without it a later
+    // restore cannot prove the folder still points where the user opened it.
+    if (typeof realPath === 'string' && realPath !== '') entry.realPath = realPath
+    recentDirectories = mergeRecentDirectories(recentDirectories, entry)
     const snapshot = recentDirectories
     persistChain = persistChain.then(() => persistRecentDirectories(snapshot)).catch(() => {})
   }
 
   const rememberScannedDirectory = (resolvedDir, realDir) => {
     // Record the resolved spelling last, so the page lists the path the user
-    // actually picked first; a junctioned folder contributes both spellings.
-    if (realDir !== resolvedDir) rememberDirectory(realDir)
-    rememberDirectory(resolvedDir)
+    // actually picked first; a junctioned folder contributes both spellings,
+    // each tagged with the real path it resolved to during this gesture.
+    if (realDir !== resolvedDir) rememberDirectory(realDir, realDir)
+    rememberDirectory(resolvedDir, realDir)
   }
 
   /**
    * Restore remembered folders into the allowlist. A missing or unreadable
    * folder (unmounted drive, deleted directory) is skipped, and one bad entry
    * must never fail plugin startup; everything here swallows its errors.
+   *
+   * Restore has no fresh user gesture behind it, so an entry is re-allowed only
+   * when it still resolves to the real path recorded at authorization time. A
+   * folder that was deleted and replaced by a junction/symlink (or an entry
+   * written by an older build without a fingerprint) is left out of the
+   * allowlist: the user has to open it again in the panel.
    */
   const restore = async () => {
     const entries = await readRecentDirectories()
@@ -128,19 +148,24 @@ export function createRecentDirectories(allowedDirs) {
         const directory = resolve(entry.path)
         // A drive/share root would hand the agent every file on it.
         if (!isSafeOpenedDirectory(directory)) continue
+        // Keep the row in the page's recent list even when it cannot be
+        // re-allowed, so the user can click it and authorize it again.
         restored.push(entry)
+        // No fingerprint (older build) -> require a fresh /scan gesture.
+        if (typeof entry.realPath !== 'string' || entry.realPath === '') continue
+        // A fingerprint that is itself a root/UNC/non-absolute value is not usable.
+        if (!isSafeOpenedDirectory(entry.realPath)) continue
         try {
           await fs.access(directory)
         } catch {
           continue
         }
-        allowedDirs.add(directory)
-        // Restore has no user gesture behind it, so it must not follow a folder
-        // that was since replaced by a junction to a drive root: that would hand
-        // the agent a whole drive. `/scan` keeps its own realpath check, and
-        // tilesHandler re-checks the real path before every serve.
         const realDirectory = await realPathOr(directory)
-        if (isSafeOpenedDirectory(realDirectory)) allowedDirs.add(realDirectory)
+        if (!isSafeOpenedDirectory(realDirectory)) continue
+        // Replaced after authorization: never add the new physical target.
+        if (!samePath(realDirectory, entry.realPath)) continue
+        authorizeAllowedDirectory(allowedDirs, directory, realDirectory)
+        if (!samePath(directory, realDirectory)) authorizeAllowedDirectory(allowedDirs, realDirectory, realDirectory)
       } catch {
         // Best effort: keep loading the remaining entries.
       }

@@ -15,7 +15,18 @@ import { ResizeHandle, usePanelResize } from './resizable.js'
 
 const h = React.createElement
 
-export function RightStack({ t, analysis, onCloseAnalysis, layersPanel, showLayers, toolsPanel, showTools }) {
+export function RightStack({
+  t,
+  analysis,
+  onCloseAnalysis,
+  layersPanel,
+  showLayers,
+  toolsPanel,
+  showTools,
+  surfaceId = null,
+  sessionId = null,
+  docked = false,
+}) {
   const resize = usePanelResize({ storageKey: 'right-stack', initialWidth: 300, minWidth: 240, maxWidth: 720 })
   if (!analysis && !showLayers && !showTools) return null
   return h(
@@ -31,6 +42,6 @@ export function RightStack({ t, analysis, onCloseAnalysis, layersPanel, showLaye
     }),
     analysis ? h(AnalysisCard, { key: 'analysis', state: analysis, t, onClose: onCloseAnalysis }) : null,
     showLayers ? h(LayersPanel, { key: 'layers', t, ...layersPanel }) : null,
-    showTools ? h(ToolsPanel, { key: 'tools', t, ...toolsPanel }) : null,
+    showTools ? h(ToolsPanel, { key: 'tools', t, surfaceId, sessionId, docked, ...toolsPanel }) : null,
   )
 }

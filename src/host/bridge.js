@@ -382,7 +382,11 @@ async function bridgeAck(bridge, req, res) {
       for await (const chunk of req) {
         body += chunk
         if (body.length > MAX_BRIDGE_BODY) {
-          req.destroy()
+          // Answer before tearing the socket down: destroying the request first
+          // resets the connection and the client only sees ECONNRESET.
+          req.pause?.()
+          res.once?.('finish', () => req.destroy())
+          if (typeof res.once !== 'function') req.destroy()
           return sendText(res, 413, 'payload too large')
         }
       }

@@ -13,7 +13,7 @@ import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -267,6 +267,14 @@ test('P2 exports 目录只保留最新 MAX_EXPORT_FILES=200 份报告', async ()
   await Promise.all(
     Array.from({ length: 201 }, (_, index) => writeFile(join(exportsDir, `dummy-${String(index).padStart(3, '0')}.html`), 'x')),
   )
+  // 并发写入的 mtime 先后不确定（文件系统时间精度 + 完成顺序），会让「最旧两份」随机化、
+  // 使下面的断言间歇失败。这里显式写入严格递增的 mtime：不改变裁剪语义，也不放宽断言强度，
+  // 只是把「dummy-000/001 一定是最旧的两份」变成确定事实。
+  const baseMtime = Math.floor(Date.now() / 1000) - 3600
+  for (let index = 0; index < 201; index += 1) {
+    const stamp = baseMtime + index
+    await utimes(join(exportsDir, `dummy-${String(index).padStart(3, '0')}.html`), stamp, stamp)
+  }
   const content = '<p>prune me last</p>'
   const { res } = await callReport({ chunks: [JSON.stringify({ format: 'html', content })] })
   assert.equal(res.status, 200)

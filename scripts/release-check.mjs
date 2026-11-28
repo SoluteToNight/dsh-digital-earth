@@ -9,7 +9,8 @@
  *   1. version is a plain semver and the same in package.json / README badges /
  *      Host About / Client About / CHANGELOG top heading;
  *   2. client.js is reproducible (`build-client --check`);
- *   3. every authored file is inside the size budget;
+ *   3. the size guide runs (soft/advisory: over-budget files only warn — it is a
+ *      split hint, not a blocking gate);
  *   4. `npm pack --dry-run` includes the files the plugin needs at runtime and the
  *      packed package.json version matches;
  *   5. the git worktree is clean (warning only) and the intended tag is printed.
@@ -52,7 +53,7 @@ ok(read('src/host/about.js').includes(`version: '${version}'`), `Host About vers
 ok(read('src/client/messages.js').includes(`version: '${version}'`), `Client About version is ${version}`)
 ok(read('README.md').includes(`cveo-dsh-digital-earth-${version}.tgz`), `README install example uses the ${version} tarball`)
 
-// ---- 2./3. artifact + architecture gates ----------------------------------
+// ---- 2. artifact reproducibility + 3. size guide (advisory) ---------------
 const run = (args) => execFileSync(process.execPath, args, { cwd: ROOT, stdio: 'inherit' })
 try {
   run(['scripts/build-client.mjs', '--check'])
@@ -60,11 +61,16 @@ try {
 } catch {
   problems.push('client.js is out of date (run npm run build:client)')
 }
+// check-size.mjs is a soft split guide (AGENTS.md): it only warns when an
+// authored file grows past its target and never exits non-zero for overage.
+// A green line here therefore means "the guide ran", not "every file is within
+// budget" — any over-target file was already printed above, and it does not
+// block this dry-run or CI.
 try {
   run(['scripts/check-size.mjs'])
-  console.log('ok   authored files are inside the size budget')
+  console.log('ok   size guide ran (soft, advisory, non-blocking)')
 } catch {
-  problems.push('size guard failed')
+  problems.push('size guide crashed before it could report (advisory check)')
 }
 
 // ---- 4. pack dry-run ------------------------------------------------------

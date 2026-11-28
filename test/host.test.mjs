@@ -28,7 +28,7 @@ process.env.DSH_HOME = home
 const host = await import(new URL('../index.js', import.meta.url).href)
 const { apply, createBridge, inject, mergeRecentDirectories } = host
 const inspectFiles = await import(new URL('../src/host/constants.js', import.meta.url).href)
-const { REPORT_DIR } = inspectFiles
+const { MAX_INSPECT_BODY, REPORT_DIR } = inspectFiles
 const { analyzeTileset } = await import(new URL('../src/host/inspect/analyze.js', import.meta.url).href)
 const { InspectError } = await import(new URL('../src/host/inspect/fetch.js', import.meta.url).href)
 const { inspectHandler, writeInspectReport } = await import(new URL('../src/host/inspect/handler.js', import.meta.url).href)
@@ -324,37 +324,74 @@ async function analyzeFixture(directory, options = {}) {
   return analyzeTileset({ kind: 'local', path: join(allowedDirs.values().next().value, 'tileset.json') }, { allowedDirs, ...options })
 }
 
+/**
+ * Fake IncomingMessage that emits its body like a real request stream.
+ *
+ * `pause()`/`resume()` are honoured, so an over-limit reader really stops the
+ * upload where the production handler does. `finishUpload()` models the rest of
+ * a client upload arriving after the 413 was flushed, and `timeoutHandler`
+ * captures the linger idle timer without waiting a real second.
+ */
 function fakeInspectRequest({ method = 'POST', token = TOKEN, panel = true, chunks = [] } = {}) {
   const req = new EventEmitter()
   req.method = method
   req.url = `/api/3dviewer/inspect?token=${encodeURIComponent(token)}`
   req.headers = { host: 'localhost:3000', ...(panel ? { 'x-dsh-panel': '1' } : {}) }
   req.destroyed = false
+  req.complete = false
+  req.readableEnded = false
+  req.paused = false
+  req.pauseCount = 0
   req.destroy = () => {
     req.destroyed = true
   }
-  req[Symbol.asyncIterator] = async function* iterate() {
-    for (const chunk of chunks) yield chunk
+  req.pause = () => {
+    req.paused = true
+    req.pauseCount += 1
   }
+  req.resume = () => {
+    req.paused = false
+  }
+  req.setTimeout = (ms, callback) => {
+    req.timeoutMs = ms
+    req.timeoutHandler = callback
+    return req
+  }
+  req.finishUpload = () => {
+    req.complete = true
+    req.readableEnded = true
+    req.emit('end')
+  }
+  setImmediate(() => {
+    for (const chunk of chunks) {
+      if (req.destroyed || req.paused) return
+      req.emit('data', Buffer.from(chunk))
+    }
+    if (req.destroyed || req.paused) return
+    req.finishUpload()
+  })
   return req
 }
 
+/** Fake ServerResponse whose `finish` only fires on a later tick, like Node's. */
 function fakeInspectResponse() {
-  const res = {
-    status: null,
-    headers: {},
-    body: '',
-    writeHead(status, headers) {
-      res.status = status
-      res.headers = headers ?? {}
-    },
-    write(chunk) {
-      res.body += String(chunk)
-      return true
-    },
-    end(chunk) {
-      if (chunk !== undefined) res.body += String(chunk)
-    },
+  const res = new EventEmitter()
+  res.status = null
+  res.headers = {}
+  res.body = ''
+  res.finished = false
+  res.writeHead = (status, headers) => {
+    res.status = status
+    res.headers = headers ?? {}
+  }
+  res.write = (chunk) => {
+    res.body += String(chunk)
+    return true
+  }
+  res.end = (chunk) => {
+    if (chunk !== undefined) res.body += String(chunk)
+    res.finished = true
+    setImmediate(() => res.emit('finish'))
   }
   return res
 }
@@ -567,6 +604,35 @@ test('inspectHandler：token + panel 头门禁、非法 body 与私有远端地�
   assert.equal(payload.ok, true)
   assert.equal(dirname(payload.reportPath), REPORT_DIR)
   assert.equal(payload.report.ok, true)
+})
+
+test('inspectHandler：超过 MAX_INSPECT_BODY 先答 413，上传排空后才销毁请求', async () => {
+  const { req, res } = await callInspectHandler({ chunks: ['x'.repeat(MAX_INSPECT_BODY + 1)] }, new Set())
+  assert.equal(res.status, 413)
+  const payload = JSON.parse(res.body)
+  assert.equal(payload.ok, false)
+  assert.equal(payload.code, 'too_large')
+  assert.equal(res.finished, true)
+  assert.ok(req.pauseCount >= 1, '超限读取必须先暂停上传，而不是继续缓冲')
+  assert.equal(req.destroyed, false, '写 413 时销毁请求会把响应变成 ECONNRESET')
+
+  // 响应 finish 了，但客户端还有未上传的字节：此时仍不能销毁请求，
+  // 否则未读字节上的 close 会升级成 TCP reset。
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(req.destroyed, false, '上传未结束前不得销毁请求')
+
+  req.finishUpload()
+  assert.equal(req.destroyed, true, '响应与上传都结束后即可回收请求')
+})
+
+test('inspectHandler：超限上传一直不结束，也会在 linger 超时后回收请求', async () => {
+  const { req, res } = await callInspectHandler({ chunks: ['x'.repeat(MAX_INSPECT_BODY + 1)] }, new Set())
+  assert.equal(res.status, 413)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(req.destroyed, false)
+  assert.equal(req.timeoutMs, 1000, 'linger 必须有界，不能永久占住错误上传的 socket')
+  req.timeoutHandler()
+  assert.equal(req.destroyed, true)
 })
 
 test('inspect：analyzeTileset 作为模块 seam 已导出', () => {

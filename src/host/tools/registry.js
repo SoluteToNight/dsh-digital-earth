@@ -15,7 +15,7 @@ export const SYSTEM_PROMPT_SECTION = [
   '',
   '- The panel opens automatically when a call needs it; if it does not attach, ask the user to open it from the chat header globe button, then retry.',
   '- Local paths: pass the absolute path directly to earth_scene load/inspect; a new folder gets one confirmation dialog. On denial/timeout, stop and report; do not retry.',
-  '- Call earth_scene status only when you need the current camera, layers or sources; load and fly return the view.',
+  '- Use status only when you need the current camera, layers or sources. Load auto-frames from above.',
   '- earth_scene actions: status, list, load, remove, visible, basemap, terrain, fly, reset, pick, inspect, report.',
   '- earth_capture saves an image and returns its path; use read_image if supported, else the JSON; never embed a local path in Markdown.',
   '- earth_draw adds GeoJSON; earth_measure returns distance/area/height; both draw by default. Coordinates from the user, status/pick or loaded data; never guess.',

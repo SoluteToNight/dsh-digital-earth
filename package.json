@@ -49,8 +49,10 @@
     "access": "public"
   },
   "scripts": {
+    "pretest": "node scripts/test.mjs --guard",
     "test": "node --test",
     "build:client": "node scripts/build-client.mjs",
+    "precheck": "node scripts/test.mjs --guard",
     "check": "node --check index.js && node --check client.js && npm run build:client -- --check && node scripts/check-size.mjs && node --test",
     "release:check": "node scripts/release-check.mjs",
     "prepublishOnly": "npm run check"

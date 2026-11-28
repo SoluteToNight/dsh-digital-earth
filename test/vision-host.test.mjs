@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { createVisionHandler, validateVisionRequest } from '../src/host/vision.js'
+import { MAX_BODY, createVisionHandler, validateVisionRequest } from '../src/host/vision.js'
 import { registerRoutes } from '../src/host/routes.js'
 
 const outline = { polygon: [[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]] }
@@ -35,11 +35,30 @@ function context({ modalities = ['text', 'image'], chunks, stream } = {}) {
   return { get: (name) => services[name], calls, services, attachment }
 }
 
-function request({ method = 'POST', body = payload(), headers = {}, raw } = {}) {
+function request({ method = 'POST', body = payload(), headers = {}, raw, end = true } = {}) {
   const req = new EventEmitter()
   req.method = method
   req.headers = { host: 'localhost:3000', 'sec-fetch-site': 'same-origin', 'x-dsh-panel': 'vision', ...headers }
-  req[Symbol.asyncIterator] = async function* () { if (method === 'POST') yield Buffer.from(raw ?? JSON.stringify(body)) }
+  req.paused = false
+  req.destroyed = false
+  req.pause = () => { req.paused = true }
+  req.resume = () => { req.paused = false }
+  req.destroy = () => { req.destroyed = true }
+  // The handler reads the body through stream events: leaving a `for await`
+  // loop destroys the real IncomingMessage before a 413 can be flushed. The
+  // fake therefore behaves like a real request — `data` then `end`, after the
+  // handler has subscribed. `end: false` keeps the upload in flight so the
+  // over-limit linger path can be observed.
+  if (method === 'POST') {
+    const chunk = Buffer.from(raw ?? JSON.stringify(body))
+    process.nextTick(() => {
+      req.emit('data', chunk)
+      if (!end) return
+      req.complete = true
+      req.readableEnded = true
+      req.emit('end')
+    })
+  }
   return req
 }
 
@@ -47,7 +66,13 @@ function response() {
   return Object.assign(new EventEmitter(), {
     writableEnded: false, destroyed: false,
     writeHead(status, headers) { this.status = status; this.headers = headers },
-    end(body) { this.body = body; this.writableEnded = true },
+    end(body) {
+      this.body = body
+      this.writableEnded = true
+      // A real ServerResponse emits `finish` after the flush; schedule it so
+      // request-reaping code can react to it.
+      process.nextTick(() => this.emit('finish'))
+    },
     json() { return JSON.parse(this.body) },
   })
 }
@@ -108,10 +133,32 @@ test('视觉输入：大小、图片格式、坐标、帧号和请求头均有�
   assert.throws(() => validateVisionRequest(payload({ image: `data:image/png;base64,${input.data.toString('base64')}` })), { code: 'invalid_request' })
   const ctx = context(), handler = createVisionHandler(ctx)
   assert.equal((await invoke(handler, { raw: '{bad' })).status, 400)
-  assert.equal((await invoke(handler, { raw: 'x'.repeat(2_200_001) })).status, 413)
+  const oversize = await invoke(handler, { raw: 'x'.repeat(MAX_BODY + 1) })
+  assert.equal(oversize.status, 413)
+  // The frozen 413 contract: the code and its retake hint must reach the panel.
+  assert.deepEqual(oversize.json(), { ok: false, code: 'too_large', next: 'retake' })
+  assert.equal((await invoke(handler, { raw: 'x'.repeat(MAX_BODY) })).status, 400, '恰好等于上限不算超限')
   assert.equal((await invoke(handler, { headers: { 'x-dsh-panel': '' } })).status, 403)
   assert.equal((await invoke(handler, { method: 'DELETE' })).status, 405)
   assert.equal(ctx.calls.streams.length, 0)
+})
+
+test('视觉超限：上传仍在途时先写 413，不重置 socket，响应与上传都结束后才回收', async () => {
+  const req = request({ raw: 'x'.repeat(MAX_BODY + 1), end: false })
+  const res = response()
+  await createVisionHandler(context())(req, res)
+  assert.equal(res.status, 413)
+  assert.deepEqual(res.json(), { ok: false, code: 'too_large', next: 'retake' })
+  assert.equal(req.paused, false, '超限后必须恢复上传，让尾部字节排空')
+  assert.equal(req.destroyed, false, '上传未结束前销毁请求会把 413 冲成 ECONNRESET')
+  await tick()
+  assert.equal(req.destroyed, false, '413 响应已结束但上传仍在途时同样不能销毁')
+  req.complete = true
+  req.readableEnded = true
+  req.emit('end')
+  assert.equal(req.destroyed, true, '响应与上传都结束后才回收请求')
+  assert.equal(req.listenerCount('aborted'), 0)
+  assert.equal(req.listenerCount('end'), 0)
 })
 
 test('视觉结果：拒绝工具、坏 JSON、自交、偏离点击及不完整输出；不重试', async () => {

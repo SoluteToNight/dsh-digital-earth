@@ -19,13 +19,16 @@ import { readRepoFile } from './helpers/source.mjs'
 import { createCaptureService } from '../src/client/scene/capture.js'
 
 const viewerSource = readRepoFile('src/client/viewer/ViewerSurface.js')
+const frameSource = readRepoFile('src/client/scene/frame.js')
 const captureSource = readRepoFile('src/client/scene/capture.js')
 const sceneSource = readRepoFile('src/host/tools/scene.js')
 const constantsSource = readRepoFile('src/host/constants.js')
 const apiSource = readRepoFile('src/client/api.js')
 
-test('load no longer waits for the camera flight, and the command chain has a watchdog', () => {
-  assert.match(viewerSource, /void viewer\.flyTo\(tileset, \{ duration: 1\.2 \}\)\.catch\(\(\) => \{\}\)/)
+test('load frames the layer without a render-loop wait, and the command chain has a watchdog', () => {
+  assert.match(viewerSource, /layer\.framing = frameLoadedTileset\(viewer, Cesium, tileset\)/)
+  assert.match(frameSource, /camera\.viewBoundingSphere\(target, new Cesium\.HeadingPitchRange\(0, -Math\.PI \/ 2, 0\)\)/)
+  assert.match(frameSource, /camera\.lookAtTransform\(Cesium\.Matrix4\.IDENTITY\)/)
   assert.doesNotMatch(viewerSource, /await viewer\.flyTo\(tileset/)
   // Per-command budgets: capture and report may legitimately run long, load gets
   // the full direct + proxy budget, everything else is short.

@@ -8,6 +8,7 @@
 import { createBridge } from './src/host/bridge.js'
 import { createRecentDirectories } from './src/host/directories.js'
 import { mountEarthCommand } from './src/host/commands.js'
+import { mountExtensionService } from './src/host/extension-service.js'
 import { registerRoutes } from './src/host/routes.js'
 import { mountAgentTools } from './src/host/tools/registry.js'
 
@@ -49,6 +50,7 @@ export function apply(ctx) {
   registerRoutes(ctx, { allowedDirs, bridge, directories, getService })
   mountAgentTools(ctx, bridge, allowedDirs)
   mountEarthCommand(ctx, bridge)
+  mountExtensionService(ctx, { bridge })
 }
 
 export { createBridge } from './src/host/bridge.js'

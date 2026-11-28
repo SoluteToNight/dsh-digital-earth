@@ -11,13 +11,12 @@ import { ACCESS_TIMEOUT_MS, imageryProvider, loadCesium, loadCesiumStyle, loadMe
 import { sampleCursor } from '../cursor.js'
 import { arrayBufferToBase64, b64url, clone, escapeHtml, formatArea, formatDistance, formatHeight, formatValue, geodesicLength, message, planarArea, redactUrl } from '../format.js'
 import { isChinese, t, useTranslation } from '../i18n.js'
-import { folderName } from '../preferences.js'
 import { service } from '../runtime.js'
 import { normalizeSceneSnapshot, readSceneSnapshot, writeSceneSnapshot } from '../scene-store.js'
 import { createOverlayLayers } from '../scene/overlay-layers.js'
 import { createLayerKindProbe } from '../scene/layer-kind.js'
 import { flyToBookmark } from '../scene/bookmarks.js'
-import { flyToCartographic, frameAllLayers } from '../scene/frame.js'
+import { flyToCartographic, frameAllLayers, frameLoadedTileset } from '../scene/frame.js'
 import { flyToCoordinates, parseLonLat } from '../scene/fly-target.js'
 import { tilesetGeorefIssue } from '../scene/georef-check.js'
 import { flightDuration } from '../scene/motion.js'
@@ -33,6 +32,8 @@ import { createSelectionController } from '../scene/selection-controller.js'
 import { cancelSelection, disposeSelection, getSelectionTool, isSelectionActive, peekSelection } from '../scene/selection-tools.js'
 import { installCanvasInput } from '../scene/canvas-input.js'
 import { createCommandBridge } from '../scene/command-bridge.js'
+import { useViewerSurfaceExtension } from '../scene/surface-extension.js'
+import { announceViewerReady, onViewerReady } from '../scene/surface-extension.js'
 import { createSceneReport } from '../scene/report.js'
 import { createSceneStatus } from '../scene/status.js'
 import { createHostSceneStore } from '../scene/host-scene-store.js'
@@ -49,6 +50,7 @@ import { StatusHud } from '../ui/hud.js'
 import { AskAgentIcon, FullscreenIcon, HudIcon, ResetIcon, ScreenshotIcon, ShaderIcon, ViewerIcon } from '../ui/icons.js'
 import { ToolbarQuick } from '../ui/toolbar-quick.js'
 import { ToolbarMenus } from '../ui/toolbar-menus.js'
+import { CanvasOverlayHost } from '../ui/extension-slots.js'
 import { RightStack } from '../ui/right-stack.js'
 import { LoadingGlobe } from '../ui/loading-globe.js'
 import { SelectionOverlay } from '../ui/selection-overlay.js'
@@ -57,6 +59,7 @@ import { useTour } from '../ui/tour-bar.js'
 import { useSceneDetails } from '../ui/scene-details.js'
 import { useWorkbenchWiring } from '../ui/use-workbench.js'
 import { MenuItem } from '../ui/menu-item.js'
+import { RecentDirsMenuItems, useRecentDirectories } from '../ui/recent-dirs-menu.js'
 import { hasVectorFile, isVectorDrag, readVectorFiles } from '../scene/vector-file.js'
 import { vectorErrorText } from '../scene/vector-errors.js'
 import { runVectorImport } from '../scene/vector-import-transaction.js'
@@ -137,7 +140,6 @@ const h = React.createElement
       const [busy, setBusy] = React.useState('')
       const [toast, setToast] = React.useState('')
       const [openMenu, setOpenMenu] = React.useState(null)
-      const [recentDirs, setRecentDirs] = React.useState([])
       const [accessRequest, setAccessRequest] = React.useState(null)
       const [accessBusy, setAccessBusy] = React.useState(false)
       const [analysis, setAnalysis] = React.useState(null)
@@ -427,15 +429,11 @@ const h = React.createElement
           // analysis errors). The load already succeeded: a failed inspection must
           // never fail or delay the load itself.
           void hydrateLayerKind(layer)
+          layer.framing = options.fly === false ? 'preserved' : 'unreferenced'
           if (georefIssue !== null) {
             if (options.fly !== false) showToast(t('toast.notGeoreferenced'))
           } else if (options.fly !== false) {
-            // Never block the command acknowledgement on the camera flight: the
-            // flight is driven by the render loop and never resolves while the
-            // panel is hidden or the window is in the background (v1.5.1 A1).
-            // The layer is already added, so treating the load as done is both
-            // correct and the only way later commands are not stalled behind it.
-            void viewer.flyTo(tileset, { duration: 1.2 }).catch(() => {})
+            layer.framing = frameLoadedTileset(viewer, Cesium, tileset) ? 'framed' : 'unavailable'
           }
           return layer
         } finally {
@@ -456,58 +454,9 @@ const h = React.createElement
         }
       }
 
-      /**
-       * Load the folders the Host remembers from earlier `/scan` calls (newest
-       * first). Older Hosts do not send `directoriesUrl`: hide the section then
-       * rather than failing a menu that otherwise works.
-       */
-      const refreshRecentDirs = async () => {
-        const url = metaRef.current?.directoriesUrl
-        if (typeof url !== 'string' || url === '') return
-        try {
-          const response = await fetch(url, { credentials: 'same-origin' })
-          if (!response.ok) throw new Error(`HTTP ${response.status}`)
-          const data = await response.json()
-          const list = Array.isArray(data?.directories) ? data.directories : []
-          const entries = []
-          for (const entry of list) {
-            const dir = typeof entry === 'string' ? entry : entry?.path
-            if (typeof dir !== 'string' || dir === '') continue
-            entries.push({ dir, name: typeof entry?.name === 'string' && entry.name !== '' ? entry.name : folderName(dir) })
-            if (entries.length >= 5) break
-          }
-          setRecentDirs(entries)
-        } catch (error) {
-          // A stale endpoint must not break the data menu; surface it like a scan error.
-          setRecentDirs([])
-          showToast(t('toast.scanFailed', { message: message(error) }))
-        }
-      }
-
-      /** Re-open a remembered folder exactly like the picker would. */
-      async function openRecentDirectory(dir) {
-        setOpenMenu(null)
-        setBusy(t('toast.busyDirectory'))
-        try {
-          const meta = metaRef.current
-          const response = await fetch(
-            `${meta.scanUrl}?token=${encodeURIComponent(meta.token)}&dir=${encodeURIComponent(dir)}`,
-            { credentials: 'same-origin', headers: { 'x-dsh-panel': '1' } },
-          )
-          if (!response.ok) throw new Error(`HTTP ${response.status}`)
-          const data = await response.json()
-          refreshRecentDirs()
-          if (!data.items || data.items.length === 0) {
-            showToast(t('toast.scanEmpty'))
-            return
-          }
-          setScan({ dir, items: data.items })
-        } catch (error) {
-          showToast(t('toast.scanFailed', { message: message(error) }))
-        } finally {
-          setBusy('')
-        }
-      }
+      const { recentDirs, refreshRecentDirs, openRecentDirectory } = useRecentDirectories({
+        openMenu, directoriesUrl: meta?.directoriesUrl, metaRef, t, showToast, setOpenMenu, setBusy, setScan,
+      })
 
       async function pickLocal() {
         setOpenMenu(null)
@@ -1489,6 +1438,7 @@ const h = React.createElement
           // The longest flight in the panel (ground → 14,000 km): give it room
           // instead of the old 1.2 s yank.
           duration: 2.4,
+          ...(Cesium.Matrix4?.IDENTITY ? { endTransform: Cesium.Matrix4.IDENTITY } : {}),
         })
       }
 
@@ -1641,15 +1591,22 @@ const h = React.createElement
         return layersRef.current.find((layer) => layer.name.toLowerCase() === lowered) ?? null
       }
 
+      // Boolean contract for the public seam: `true` once the flight is
+      // dispatched, `false` when layer/viewer is missing or Cesium refuses it.
       function flyToLayer(id) {
         const layer = layersRef.current.find((item) => item.id === id)
         const viewer = viewerRef.current
         const Cesium = cesiumRef.current
-        if (!layer || !viewer) return
+        if (!layer || !viewer) return false
         // Distance-adaptive so flying to a province does not look like a cut.
         const center = layer.tileset?.boundingSphere?.center
         const distance = Cesium && center ? Cesium.Cartesian3.distance(viewer.camera.positionWC, center) : 0
-        viewer.flyTo(layer.tileset, { duration: flightDuration(distance) })
+        try {
+          viewer.flyTo(layer.tileset, { duration: flightDuration(distance) })
+        } catch {
+          return false
+        }
+        return true
       }
 
       // ---- L3 raster overlays: the panel edits the catalog, then one sync()
@@ -1865,6 +1822,16 @@ const h = React.createElement
       function collectSceneStatus() {
         return sceneStatus.collectSceneStatus()
       }
+      // Extension seam: lazy handles, since the viewer is null until Cesium boots.
+      const peekLiveSelection = () => peekSelection(viewerRef.current)
+      const surfaceId = useViewerSurfaceExtension({
+        sessionId, docked,
+        viewerRef, cesiumRef, layersRef,
+        getSelection: peekLiveSelection,
+        flyToLayer, flyToView: (view) => flyToBookmark(viewerRef.current, cesiumRef.current, view),
+        setLayerVisible, loadTileset,
+        subscribeViewerReady: (callback) => onViewerReady(viewerRef, callback),
+      })
 
       /**
        * The single command dispatcher shared by the Agent bridge and (where it
@@ -1872,12 +1839,10 @@ const h = React.createElement
        */
       // The command dispatcher lives in src/client/scene/command-bridge.js.
       const commandBridge = createCommandBridge({
-        getCesium: () => cesiumRef.current,
-        getViewer: () => viewerRef.current,
-        getSources: () => sourcesRef.current,
-        getLayers: () => layersRef.current,
-        getMeta: () => metaRef.current,
-        getAgentOverlays: () => agentOverlayRef.current,
+        getCesium: () => cesiumRef.current, getViewer: () => viewerRef.current,
+        getSources: () => sourcesRef.current, getLayers: () => layersRef.current,
+        getMeta: () => metaRef.current, getAgentOverlays: () => agentOverlayRef.current,
+        getSelection: peekLiveSelection,
         t,
         findLayer,
         normalizeAccessRequest,
@@ -2081,7 +2046,7 @@ const h = React.createElement
             // keep that invariant if you touch either site.
             contextOptions: { webgl: { preserveDrawingBuffer: false } },
             })
-            viewerRef.current = viewer
+            viewerRef.current = viewer; announceViewerReady(viewerRef, viewer)
             vectorRef.current = createVectorInteraction({ Cesium, viewer, root: rootRef.current, getTool: () => toolRef.current,
               onSelect: (selection) => { setVectorSelection(selection); if (selection) setPickInfo(null) } })
             viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#060a12')
@@ -2236,13 +2201,6 @@ const h = React.createElement
         document.addEventListener('pointerdown', close, true)
         return () => document.removeEventListener('pointerdown', close, true)
       }, [openMenu])
-
-      // The recent-folder list is Host state, so fetch it when the menu opens rather
-      // than at panel start: a closed menu costs no request, an open one is current.
-      React.useEffect(() => {
-        if (openMenu === 'data') refreshRecentDirs()
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-      }, [openMenu, meta?.directoriesUrl])
 
       React.useEffect(() => {
         if (phase !== 'ready') return undefined
@@ -2472,6 +2430,7 @@ const h = React.createElement
         },
         h('style', { key: 'css' }, CSS),
         h('div', { key: 'globe', ref: globeRef, className: 'mv-globe' }),
+        h(CanvasOverlayHost, { key: 'ext-overlay', surfaceId, sessionId, docked, t }),
         activeImagery?.credit
           ? h('div', { key: 'attr', className: 'mv-attr' }, `${t('credit.imagery')} © ${activeImagery.credit}`)
           : null,
@@ -2495,20 +2454,7 @@ const h = React.createElement
               t('btn.data'),
               [
                 h(MenuItem, { key: 'local', onClick: pickLocal }, t('btn.openLocal')),
-                recentDirs.length
-                  ? h(
-                      React.Fragment,
-                      { key: 'recent' },
-                      h('span', { className: 'mv-menu-label' }, t('menu.recentDirs')),
-                      ...recentDirs.map((entry) =>
-                        h(
-                          MenuItem,
-                          { key: entry.dir, title: entry.dir, onClick: () => openRecentDirectory(entry.dir) },
-                          h('span', { className: 'ellipsis' }, entry.name),
-                        ),
-                      ),
-                    )
-                  : null,
+                h(RecentDirsMenuItems, { key: 'recent', t, entries: recentDirs, onOpen: openRecentDirectory }),
                 agentOverlayCount > 0
                   ? h(
                       MenuItem,
@@ -2666,6 +2612,7 @@ const h = React.createElement
         sceneDetails.element,
         h(RightStack, {
           t,
+          surfaceId, sessionId, docked,
           analysis,
           onCloseAnalysis: () => clearAnalysis(),
           showLayers,

@@ -153,6 +153,38 @@ export const MIME = {
   '.spz': 'application/octet-stream',
 }
 
+// A user-opened folder is a tile store, never a web root: `/api/3dviewer/tiles`
+// refuses every extension outside this list before `serveFile`, so an
+// .html/.svg/.js payload that happens to sit next to a tileset can never be
+// delivered with an active same-origin content type. The shared MIME table
+// above keeps its .js/.css/.html/.svg entries because the Cesium vendor route
+// reuses it; the tile gate is what keeps those types away from data folders.
+export const TILE_EXTENSIONS = new Set([
+  '.json',
+  '.glb',
+  '.gltf',
+  '.bin',
+  '.ktx2',
+  '.terrain',
+  '.b3dm',
+  '.pnts',
+  '.i3dm',
+  '.cmpt',
+  '.spz',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+])
+
+// The capture folder is an image store, never a web root, for the same reason as
+// the tile folder above: `/api/3dviewer/files` hands every name to serveFile, and
+// the shared MIME table would give a `.html`/`.svg`/`.js` payload an active
+// same-origin content type. captureHandler only ever writes png/jpg (see
+// storage.js), so every other extension is refused before serveFile.
+export const CAPTURE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg'])
+
 // Browser-side height sampling and shadow setup can be slow; the frozen B2
 // contract fixes this command timeout at 30 s.
 export const ANALYZE_TIMEOUT_MS = 30000

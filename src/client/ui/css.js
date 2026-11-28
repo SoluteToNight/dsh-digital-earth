@@ -506,6 +506,8 @@ ${SELECTION_QUESTION_CSS}
   .mv-root .mv-cta,.mv-root .mv-layer-tab{min-height:44px}
 }
 @media(prefers-reduced-motion:reduce){.mv-root *,.mv-root *::before,.mv-root *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+.mv-ext-overlay{position:absolute;inset:0;z-index:8;pointer-events:none}
+.mv-ext-overlay>*{pointer-events:auto}
 `
     /**
      * The panel's own stylesheet only exists inside an `mv-root`, but the tool

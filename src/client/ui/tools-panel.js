@@ -10,6 +10,7 @@ import React from 'react'
 import { SunTimeline } from './sun-timeline.js'
 import { ToolsBookmarks } from './tools-bookmarks.js'
 import { SelectionTool } from './selection-tool.js'
+import { ToolsExtensionHost } from './extension-slots.js'
 import { ResizeHandle, usePanelResize } from './resizable.js'
 
 const h = React.createElement
@@ -47,6 +48,9 @@ export function ToolsPanel({
   onAskSelection,
   onVisionSelect,
   onActivateSelection,
+  surfaceId = null,
+  sessionId = null,
+  docked = false,
 }) {
   const resize = usePanelResize({ storageKey: 'tools', initialHeight: null, minHeight: 160, maxHeight: 700 })
   const group = (key, title, children) =>
@@ -169,6 +173,9 @@ export function ToolsPanel({
         ),
       ),
       group('view', t('tools.view'), h(ToolsBookmarks, { t, getCurrentView, onFlyView, onStartTour })),
+      // Downstream extensions append their own groups after the built-in view
+      // bookmarks; the host renders nothing until something is registered.
+      h(ToolsExtensionHost, { key: 'extension', surfaceId, sessionId, docked, t }),
     ),
     h(ResizeHandle, {
       axis: 'height',

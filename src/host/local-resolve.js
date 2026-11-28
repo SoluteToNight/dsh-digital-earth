@@ -197,13 +197,96 @@ export async function resolveLocalTileset(rawPath, allowedDirs = null) {
   return resolution
 }
 
+// ---------------------------------------------------------------------------
+// Authorized-root fingerprints. `/scan` and a restart restore both record the
+// real path each folder resolved to at the moment of the user gesture. Checks
+// compare a target's live real path with that remembered root instead of
+// calling realpath on the allowlist spelling again, so a folder that is later
+// deleted and replaced by a junction/symlink to another tree no longer matches
+// — even though its spelling is still in the allowlist. A plain
+// `allowedDirs.add()` from other code carries no fingerprint and is trusted
+// only while its own spelling is its real path.
+// ---------------------------------------------------------------------------
+
+/** Case-folding path equality: Windows filesystems are case-insensitive. */
+export function samePath(left, right) {
+  if (typeof left !== 'string' || typeof right !== 'string' || left === '' || right === '') return false
+  const a = resolve(left)
+  const b = resolve(right)
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+const authorizedRootFingerprints = new WeakMap()
+
+const rootKey = (value) => {
+  const resolved = resolve(value)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+/**
+ * Record one user-authorized folder spelling together with the real path it
+ * resolved to. Only `/scan` and `restore()` of a fingerprinted entry call this.
+ * Returns false for a malformed pair; a Set allowlist is extended in place.
+ */
+export function authorizeAllowedDirectory(allowedDirs, lexical, realPath) {
+  if (allowedDirs === null || typeof allowedDirs !== 'object') return false
+  if (typeof lexical !== 'string' || lexical.trim() === '') return false
+  if (typeof realPath !== 'string' || realPath.trim() === '') return false
+  const spelling = resolve(lexical)
+  const physical = resolve(realPath)
+  let table = authorizedRootFingerprints.get(allowedDirs)
+  if (table === undefined) {
+    table = new Map()
+    authorizedRootFingerprints.set(allowedDirs, table)
+  }
+  table.set(rootKey(spelling), physical)
+  if (allowedDirs instanceof Set) allowedDirs.add(spelling)
+  return true
+}
+
+/**
+ * Every allowlist entry as `{ lexical, realPath }`. The second field is the
+ * physical root remembered at authorization time, or the spelling itself for
+ * entries that were added without a fingerprint.
+ */
+export function allowedDirectoryRoots(allowedDirs) {
+  const roots = []
+  if (allowedDirs === null || typeof allowedDirs !== 'object') return roots
+  const table = authorizedRootFingerprints.get(allowedDirs)
+  const entries = allowedDirs instanceof Set ? [...allowedDirs] : Array.isArray(allowedDirs) ? allowedDirs : []
+  const seen = new Set()
+  for (const entry of entries) {
+    if (typeof entry !== 'string' || entry.trim() === '') continue
+    const lexical = resolve(entry)
+    const key = rootKey(lexical)
+    if (seen.has(key)) continue
+    seen.add(key)
+    const remembered = table?.get(key)
+    roots.push({ lexical, realPath: typeof remembered === 'string' ? remembered : lexical })
+  }
+  return roots
+}
+
+/**
+ * True when `spelling` is an allowlist entry whose folder still resolves to
+ * `currentRealPath`. A replaced junction fails even though the spelling is
+ * still listed.
+ */
+export function isAllowedDirectoryRoot(allowedDirs, spelling, currentRealPath) {
+  if (typeof spelling !== 'string' || spelling.trim() === '') return false
+  if (typeof currentRealPath !== 'string' || currentRealPath.trim() === '') return false
+  for (const root of allowedDirectoryRoots(allowedDirs)) {
+    if (!samePath(root.realPath, currentRealPath)) continue
+    if (samePath(root.lexical, spelling) || samePath(root.realPath, spelling)) return true
+  }
+  return false
+}
+
 /** True when the resolved real file is inside one of the user-opened folders. */
 export function isLocalResolutionAllowed(resolution, allowedDirs) {
   if (resolution === null || typeof resolution?.path !== 'string' || resolution.path === '') return false
-  const folders = allowedDirs instanceof Set ? [...allowedDirs] : Array.isArray(allowedDirs) ? allowedDirs : []
-  for (const folder of folders) {
-    if (typeof folder !== 'string' || folder === '') continue
-    if (isWithinDirectory(resolution.path, folder)) return true
+  for (const root of allowedDirectoryRoots(allowedDirs)) {
+    if (isWithinDirectory(resolution.path, root.realPath)) return true
   }
   return false
 }

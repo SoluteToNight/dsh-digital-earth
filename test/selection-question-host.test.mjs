@@ -14,9 +14,37 @@ function image() {
 }
 
 const payload = (overrides = {}) => ({ session: 'session-test', requestId: 'question-test', text: 'What is inside this selection?', image: image(), ...overrides })
+/**
+ * Fake IncomingMessage that emits its body as events: the handler reads through
+ * `readBody`, never an async iterator (leaving one would destroy the request).
+ * `complete` flips only when the upload really ends, so the over-limit test can
+ * observe whether the request is reaped too early.
+ */
+function fakeRequest(bytes, { finishUpload = true } = {}) {
+  const req = Object.assign(new EventEmitter(), {
+    method: 'POST',
+    headers: { 'x-dsh-panel': 'selection-question' },
+    complete: false,
+    destroyed: false,
+    pause() {},
+    resume() {},
+    setTimeout() {},
+    destroy() { this.destroyed = true },
+  })
+  setImmediate(() => {
+    if (req.destroyed) return
+    req.emit('data', bytes)
+    if (finishUpload) {
+      req.complete = true
+      req.emit('end')
+    }
+  })
+  return req
+}
 function request(body = payload(), headers = {}) {
-  return { method: 'POST', headers: { 'x-dsh-panel': 'selection-question', ...headers },
-    async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) } }
+  const req = fakeRequest(Buffer.from(JSON.stringify(body)))
+  Object.assign(req.headers, headers)
+  return req
 }
 function response() {
   return Object.assign(new EventEmitter(), { writeHead(status) { this.status = status }, end(body) { this.body = body }, json() { return JSON.parse(this.body) } })
@@ -90,6 +118,23 @@ test('选区提问：未知宿主诚实降级，坏图片、超长上下文和�
   }
   assert.equal((await invoke(handler, payload(), { 'x-dsh-panel': '' })).status, 403)
   assert.equal(calls, 0)
+})
+
+test('选区提问：超过 2.2 MB 的 body 返回 413 too_large，且响应 finish 且上传结束后才销毁请求', async () => {
+  const handler = createSelectionQuestionHandler({})
+  const req = fakeRequest(Buffer.alloc(3 * 1024 * 1024, 0x78), { finishUpload: false })
+  const res = response()
+  await handler(req, res)
+  assert.equal(res.status, 413)
+  assert.deepEqual(res.json(), { ok: false, code: 'too_large', next: 'retake' })
+  assert.equal(req.destroyed, false, '超限分支不得在 handler resolve 前销毁请求（异步迭代器 return 的回归）')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(req.destroyed, false, '响应 finish 之前不得销毁仍在途的上传')
+  res.emit('finish')
+  assert.equal(req.destroyed, false, '响应已 flush 但上传未结束时仍不得 reset 连接')
+  req.complete = true
+  req.emit('end')
+  assert.equal(req.destroyed, true, '响应 finish 且上传结束后才 reap 请求')
 })
 
 test('选区提问：路由仍受同源、连接与 token 路径保护', async () => {

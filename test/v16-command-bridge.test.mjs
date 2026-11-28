@@ -10,6 +10,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { createCommandBridge } from '../src/client/scene/command-bridge.js'
+import { frameLoadedTileset } from '../src/client/scene/frame.js'
+import * as Cesium from '../vendor/cesium/index.js'
 
 const t = (key, params) => (params ? `${key}:${JSON.stringify(params)}` : key)
 
@@ -169,4 +171,40 @@ test('report：POST 报告并只回传本地路径与元数据', async () => {
 test('未知 action：抛出带 agent.badAction 的可读错误', async () => {
   const { bridge } = makeBridge()
   await assert.rejects(() => bridge.runCommand('nope'), /agent\.badAction/)
+})
+
+test('load replies with a centered top-down camera before a render loop runs', async () => {
+  const camera = new Cesium.Camera({
+    canvas: { clientWidth: 589, clientHeight: 656 },
+    mapProjection: new Cesium.GeographicProjection(),
+    mode: Cesium.SceneMode.SCENE3D,
+    drawingBufferWidth: 589,
+    drawingBufferHeight: 656,
+    screenSpaceCameraController: { minimumZoomDistance: 1 },
+  })
+  camera.frustum.aspectRatio = 589 / 656
+  const sphere = new Cesium.BoundingSphere(Cesium.Cartesian3.fromDegrees(112, 30, 50), 1500)
+  let renderRequests = 0
+  const viewer = { camera, scene: { requestRender() { renderRequests++ } } }
+  const { bridge } = makeBridge({
+    loadTileset: async (url) => ({
+      id: 'city', name: 'City', url,
+      framing: frameLoadedTileset(viewer, Cesium, { boundingSphere: sphere }) ? 'framed' : 'unavailable',
+    }),
+    collectSceneStatus: async () => ({ view: {
+      lon: Cesium.Math.toDegrees(camera.positionCartographic.longitude),
+      lat: Cesium.Math.toDegrees(camera.positionCartographic.latitude),
+      pitch: Cesium.Math.toDegrees(camera.pitch),
+    } }),
+  })
+
+  const result = await bridge.runCommand('load', { url: 'https://example.com/tileset.json' })
+  assert.equal(result.framing, 'framed')
+  assert.equal(renderRequests, 1)
+  assert.ok(Cesium.Matrix4.equals(camera.transform, Cesium.Matrix4.IDENTITY))
+  assert.ok(Math.abs(result.view.lon - 112) < 0.00001)
+  assert.ok(Math.abs(result.view.lat - 30) < 0.00001)
+  assert.ok(Math.abs(result.view.pitch + 90) < 0.001)
+  const frustum = camera.frustum.computeCullingVolume(camera.positionWC, camera.directionWC, camera.upWC)
+  assert.equal(frustum.computeVisibility(sphere), Cesium.Intersect.INSIDE)
 })

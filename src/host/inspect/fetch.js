@@ -6,7 +6,8 @@
 import { promises as fs } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, resolve, sep } from 'node:path'
 import { INSPECT_FETCH_TIMEOUT_MS, MAX_INSPECT_CONTENT_BYTES, MAX_INSPECT_CONTENT_CHECKS, MAX_INSPECT_ISSUES, MAX_INSPECT_JSON, SPZ_MAGIC } from '../constants.js'
-import { blockedHost, isUncPath, isWithinDirectory, realPathOr } from '../paths.js'
+import { blockedHostAsync, isUncPath, isWithinDirectory, realPathOr } from '../paths.js'
+import { allowedDirectoryRoots } from '../local-resolve.js'
 import { isHttpUrl, isPlainObject } from '../sanitize.js'
 
 // ---------------------------------------------------------------------------
@@ -98,19 +99,22 @@ export function normalizeInspectRuntime(raw) {
 /**
  * Containment check shared by the entry path and every derived local read
  * (external tileset JSON, deep content stat, SPZ header): lexical containment
- * below an opened folder plus a realpath containment check on both sides.
- * Returns the resolved path when it may be read, or `null` when it may not.
- * Derived refs additionally refuse UNC paths, so a tileset document can never
- * make the host touch an SMB share even when a network folder was opened.
+ * below an opened folder plus containment of the target's live real path inside
+ * the root remembered when the user opened that folder. Using the remembered
+ * root (instead of realpath-ing the allowlist spelling again) is what stops a
+ * folder that was replaced by a junction/symlink after authorization from
+ * widening the allowlist. Returns the resolved path when it may be read, or
+ * `null` when it may not. Derived refs additionally refuse UNC paths, so a
+ * tileset document can never make the host touch an SMB share even when a
+ * network folder was opened.
  */
 export async function inspectAllowedLocalPath(path, allowedDirs, { derived = false } = {}) {
   const target = resolve(path)
   if (derived && isUncPath(target)) return null
   const realTarget = await realPathOr(target)
-  for (const allowed of allowedDirs) {
-    const realAllowed = await realPathOr(allowed)
-    const lexical = isWithinDirectory(target, allowed) || isWithinDirectory(target, realAllowed)
-    if (lexical && isWithinDirectory(realTarget, realAllowed)) return target
+  for (const root of allowedDirectoryRoots(allowedDirs)) {
+    const lexical = isWithinDirectory(target, root.lexical) || isWithinDirectory(target, root.realPath)
+    if (lexical && isWithinDirectory(realTarget, root.realPath)) return target
   }
   return null
 }
@@ -139,8 +143,11 @@ export async function inspectReadLocalJson(path, deadline) {
   return { text: await fs.readFile(path, 'utf8'), bytes: stat.size, label: path }
 }
 
-export async function inspectFetchRemote(url, deadline, method = 'GET') {
-  if (blockedHost(url)) throw new InspectError('forbidden', 'the remote tileset URL points at a local or private address.')
+export async function inspectFetchRemote(url, deadline, method = 'GET', guard = {}) {
+  // The async guard resolves A/AAAA first, so a public wildcard DNS name that
+  // points at loopback/private is refused too. `guard.lookup` is the offline
+  // test seam; production leaves it out and node:dns/promises is used.
+  if (await blockedHostAsync(url, guard)) throw new InspectError('forbidden', 'the remote tileset URL points at a local or private address.')
   const remaining = inspectRemaining(deadline)
   if (remaining <= 0) throw new InspectError('timeout', 'the inspection exceeded its 8 s budget.')
   const controller = new AbortController()
@@ -381,8 +388,8 @@ export async function inspectGlbHeaderLocal(path, deadline) {
 }
 
 /** Stream just enough of a remote GLB to parse its JSON chunk. */
-export async function inspectGlbHeaderRemote(url, deadline) {
-  if (blockedHost(url)) return null
+export async function inspectGlbHeaderRemote(url, deadline, guard = {}) {
+  if (await blockedHostAsync(url, guard)) return null
   const remaining = inspectRemaining(deadline)
   if (remaining <= 0) return null
   const controller = new AbortController()
@@ -449,7 +456,7 @@ async function inspectSpzHeader(path) {
 }
 
 /** Deep check: local content files are stat'ed, remote root contents are HEADed. */
-export async function inspectDeepContents(state, source, deadline, allowedDirs) {
+export async function inspectDeepContents(state, source, deadline, allowedDirs, guard = {}) {
   if (source.kind === 'local') {
     let checked = 0
     for (const item of state.contentRefs) {
@@ -497,7 +504,7 @@ export async function inspectDeepContents(state, source, deadline, allowedDirs) 
     }
     if (inspectRemaining(deadline) <= 0) break
     try {
-      const { response } = await inspectFetchRemote(item.resolved.value, deadline, 'HEAD')
+      const { response } = await inspectFetchRemote(item.resolved.value, deadline, 'HEAD', guard)
       const reported = Number(response.headers?.get?.('content-length'))
       if (Number.isFinite(reported) && reported > MAX_INSPECT_CONTENT_BYTES) {
         inspectIssue(state.issues, 'warn', 'content_too_large', `content file is ${reported} bytes: ${item.uri}`, item.uri)

@@ -32,7 +32,7 @@ test('release:check：校验版本单源（package/README 徽章/About/CHANGELOG
   assert.match(script, /cveo-dsh-digital-earth-\$\{version\}\.tgz/)
 })
 
-test('release:check：跑产物可复现、架构预算与 npm pack dry-run', () => {
+test('release:check：跑产物可复现、尺寸指引（advisory）与 npm pack dry-run', () => {
   assert.match(script, /scripts\/build-client\.mjs', '--check'/)
   assert.match(script, /scripts\/check-size\.mjs/)
   assert.match(script, /npm pack --dry-run --json/)
@@ -41,6 +41,19 @@ test('release:check：跑产物可复现、架构预算与 npm pack dry-run', ()
   }
   // Windows 下 npm 是 npm.cmd，必须走 shell；否则 ENOENT。
   assert.match(script, /process\.platform === 'win32'/)
+})
+
+test('release:check：尺寸指引如实声明为 soft/advisory/non-blocking，不谎称文件都在预算内', () => {
+  // scripts/check-size.mjs 只 console.warn，从不因超出软目标设置非零退出码
+  // （AGENTS.md 明确它是软约束）。release:check 不能把「软指引跑过」写成
+  // 「所有文件都在预算内」的合规声明——那种输出对超限永远为绿，属于假门禁。
+  assert.doesNotMatch(script, /inside the size budget/)
+  assert.match(script, /ok {3}size guide ran \(soft, advisory, non-blocking\)/)
+  // 注释里必须交代「超限只告警、不阻塞」，避免后来者再把它改回阻塞门禁。
+  assert.match(script, /soft split guide/i)
+  assert.match(script, /only warns/i)
+  assert.match(script, /never exits non-zero for overage/i)
+  assert.match(script, /advisory check/)
 })
 
 test('release:check：版本单一来源，tag 目标即 package.json 版本', () => {

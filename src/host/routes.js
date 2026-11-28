@@ -3,12 +3,13 @@
  *
  * v1.5 host split: implementation moved verbatim from the index.js monolith.
  */
-import { resolve, sep } from 'node:path'
+import { extname, resolve, sep } from 'node:path'
 import { promises as fs } from 'node:fs'
 import { Readable, pipeline } from 'node:stream'
 import { ABOUT } from './about.js'
-import { API, BRIDGE_ROUTE, CAPTURE_ROUTE, CESIUM_DIR, CESIUM_ROUTE, DIRECTORIES_ROUTE, EXPORT_ROUTE, FILES_ROUTE, INJECT_ROUTE, INSPECT_ROUTE, MAX_REMOTE_QUERY, PANEL_HEADER, REMOTE_PROXY_MAX_BYTES, REMOTE_PROXY_TIMEOUT_MS, REMOTE_ROUTE, REPORT_ROUTE, SCENE_ROUTE, SOURCES_ROUTE, TILES_ROUTE, TOKEN } from './constants.js'
-import { blockedHost, decodeSegment, fromB64, isFilesystemRoot, isSafeOpenedDirectory, isUncPath, realPathOr, segments, toB64 } from './paths.js'
+import { API, BRIDGE_ROUTE, CAPTURE_ROUTE, CESIUM_DIR, CESIUM_ROUTE, DIRECTORIES_ROUTE, EXPORT_ROUTE, FILES_ROUTE, INJECT_ROUTE, INSPECT_ROUTE, MAX_REMOTE_QUERY, PANEL_HEADER, REMOTE_PROXY_MAX_BYTES, REMOTE_PROXY_TIMEOUT_MS, REMOTE_ROUTE, REPORT_ROUTE, SCENE_ROUTE, SOURCES_ROUTE, TILE_EXTENSIONS, TILES_ROUTE, TOKEN } from './constants.js'
+import { blockedHostAsync, decodeSegment, fromB64, isFilesystemRoot, isSafeOpenedDirectory, isUncPath, realPathOr, segments, toB64 } from './paths.js'
+import { authorizeAllowedDirectory, isAllowedDirectoryRoot } from './local-resolve.js'
 import { bridgeHandler } from './bridge.js'
 import { captureHandler, capturesHandler, reportHandler } from './storage.js'
 import { evidenceExportHandler } from './export.js'
@@ -104,7 +105,12 @@ export async function tilesHandler(req, res, allowedDirs) {
   // have been widened by a junction: the served root itself must never be a
   // drive/share root.
   if (!isSafeOpenedDirectory(resolvedDir) || !isSafeOpenedDirectory(realDir)) return sendText(res, 403, 'forbidden')
-  if (!allowedDirs.has(resolvedDir) && !allowedDirs.has(realDir)) return sendText(res, 403, 'forbidden')
+  // The spelling must be one the user opened AND it must still resolve to the
+  // real path remembered at that gesture. A folder that was deleted and
+  // replaced by a junction/symlink to another tree keeps its spelling in the
+  // allowlist but fails this match, so nothing outside the authorized tree is
+  // served.
+  if (!isAllowedDirectoryRoot(allowedDirs, resolvedDir, realDir)) return sendText(res, 403, 'forbidden')
   const relParts = []
   for (const part of parts.slice(2)) {
     const decoded = decodeSegment(part)
@@ -114,6 +120,12 @@ export async function tilesHandler(req, res, allowedDirs) {
     relParts.push(decoded)
   }
   const relPath = relParts.join(sep)
+  // A data folder is a tile store, not a web root. Refuse every extension that
+  // is not a tile/payload format before touching the file: an .html/.svg/.js
+  // payload sitting next to a tileset must never come back with an active
+  // same-origin content type. Unknown extensions answer exactly like a missing
+  // file, so a probe cannot tell them apart.
+  if (!TILE_EXTENSIONS.has(extname(relPath).toLowerCase())) return sendText(res, 404, 'not found')
   // Serve from the real path: a junction's lexical root is not its real root,
   // and serveFile repeats the containment check on the target file.
   await serveFile(req, res, realDir, relPath, 'public, max-age=60')
@@ -149,11 +161,11 @@ export async function scanHandler(req, res, allowedDirs, onOpened) {
     return sendText(res, 404, 'folder not found')
   }
   if (!stat.isDirectory()) return sendText(res, 400, 'the scanned path is not a folder')
-  // Record both spellings so a path remembered by the page still matches after
-  // a symlinked or junctioned folder is resolved by the filesystem. Both have
-  // already passed the root/UNC check, and tilesHandler re-checks the real path.
-  allowedDirs.add(resolvedDir)
-  allowedDirs.add(realDir)
+  // Record both spellings together with the real path they resolve to right
+  // now, so tilesHandler and the inspector can tell this exact user-approved
+  // folder apart from a spelling that was later redirected by a junction.
+  authorizeAllowedDirectory(allowedDirs, resolvedDir, realDir)
+  authorizeAllowedDirectory(allowedDirs, realDir, realDir)
   // This gesture is the user's decision, so remember the folder (and its
   // resolved spelling) for later sessions; a failed save never fails the scan.
   if (typeof onOpened === 'function') {
@@ -179,13 +191,13 @@ export async function scanHandler(req, res, allowedDirs, onOpened) {
   sendJson(res, 200, { items })
 }
 
-async function remoteHandler(req, res) {
+async function remoteHandler(req, res, guard = {}) {
   const raw = subPath(requestPath(req), REMOTE_ROUTE)
   if (raw === null) return sendText(res, 403, 'forbidden')
   const parts = segments(raw)
   if (parts[0] !== TOKEN || parts.length < 2) return sendText(res, 403, 'forbidden')
   const origin = fromB64(parts[1])
-  if (!/^https?:\/\/[^/]+$/i.test(origin) || blockedHost(origin)) return sendText(res, 403, 'forbidden')
+  if (!/^https?:\/\/[^/]+$/i.test(origin) || (await blockedHostAsync(origin, guard))) return sendText(res, 403, 'forbidden')
   const relParts = []
   for (const part of parts.slice(2)) {
     const decoded = decodeSegment(part)
@@ -200,9 +212,13 @@ async function remoteHandler(req, res) {
     if (denial !== null) return sendText(res, denial.status, denial.message)
   }
   const target = `${origin}/${relParts.join('/')}${query === '' ? '' : `?${query}`}`
-  // Re-check the final URL: a malformed target or a query that made the parser
-  // pick a different host must never reach the network.
-  if (blockedHost(target)) return sendText(res, 403, 'forbidden')
+  // Re-check the final URL: a malformed target, a query that made the parser
+  // pick a different host, or a hostname that resolves to loopback/private must
+  // never reach the network. The async guard resolves the hostname, so it also
+  // catches public wildcard DNS names that point at private addresses. It is
+  // still a pre-flight check: `fetch` below resolves the name again, so a
+  // rebinding resolver can win the second lookup (no dispatcher pinning here).
+  if (await blockedHostAsync(target, guard)) return sendText(res, 403, 'forbidden')
   let upstream
   const controller = new AbortController()
   const timer = setTimeout(() => {
@@ -211,7 +227,7 @@ async function remoteHandler(req, res) {
   timer.unref?.()
   try {
     // Redirects are refused: a harmless host could otherwise bounce the proxy
-    // to a loopback/private address that `blockedHost` already rejected.
+    // to a loopback/private address that `blockedHostAsync` already rejected.
     upstream = await fetch(target, { redirect: 'manual', signal: controller.signal })
   } catch (error) {
     clearTimeout(timer)
@@ -286,11 +302,40 @@ export function streamRemoteBody(source, req, res, options = {}) {
 }
 
 /**
+ * Verbs each registered path accepts.
+ *
+ * The host web server hands every verb to a function responder, so this table is
+ * the only method gate for handlers that do not check `req.method` themselves
+ * (`serveFile` merely skips the body for HEAD). A path absent from the table is
+ * read-only (GET/HEAD); a path that truly accepts a write verb must say so here.
+ * The wrapper refuses every other verb with 405 before the origin/connection
+ * fence, the same order the sibling plugin's router uses.
+ */
+const DEFAULT_METHODS = Object.freeze(['GET', 'HEAD'])
+const ROUTE_METHODS = new Map([
+  // The one read/write pair on a single path: GET returns the catalog, PUT
+  // saves it. HEAD stays refused, exactly as the inline check did before.
+  [`${SOURCES_ROUTE}/${TOKEN}`, ['GET', 'PUT']],
+  // Page-only list of folders the user opened before; HEAD has no use here.
+  [`${DIRECTORIES_ROUTE}/${TOKEN}`, ['GET']],
+  // Scene snapshots are read on restore and written on save; HEAD is refused.
+  [`${SCENE_ROUTE}/${TOKEN}`, ['GET', 'PUT']],
+  [`${INJECT_ROUTE}/${TOKEN}`, ['POST']],
+  [`${API}/vision/${TOKEN}`, ['GET', 'POST']],
+  [`${API}/selection-question/${TOKEN}`, ['POST']],
+  [`${REPORT_ROUTE}/${TOKEN}`, ['POST']],
+  [`${EXPORT_ROUTE}/${TOKEN}`, ['POST']],
+  [BRIDGE_ROUTE, ['GET', 'POST']],
+  [CAPTURE_ROUTE, ['POST']],
+  [INSPECT_ROUTE, ['POST']],
+])
+
+/**
  * Install every HTTP route. The host web server has no auth or origin policy of
  * its own, so each route asks the DSH Connection service to reject foreign or
  * unauthenticated requests, and fails closed whenever that answer is doubtful.
  */
-export function registerRoutes(ctx, { allowedDirs, bridge, directories, getService }) {
+export function registerRoutes(ctx, { allowedDirs, bridge, directories, getService, lookup }) {
   const rejection = (req) => {
     const headers = req.headers ?? {}
     const site = headers['sec-fetch-site']
@@ -321,30 +366,33 @@ export function registerRoutes(ctx, { allowedDirs, bridge, directories, getServi
     return site === 'same-origin' || site === 'none' ? undefined : 403
   }
 
-  const register = (kind, path, handler) =>
-    ctx.webServer.register({
+  // Registration stays a three-argument call per route; the verb policy lives in
+  // ROUTE_METHODS so each line still names the exact handler it mounts.
+  const register = (kind, path, handler) => {
+    const methods = ROUTE_METHODS.get(path) ?? DEFAULT_METHODS
+    return ctx.webServer.register({
       kind,
       path,
       handler(req, res) {
+        if (!methods.includes(req.method)) return sendText(res, 405, 'method not allowed')
         const code = rejection(req)
         if (code) return sendText(res, code, 'forbidden')
         return handler(req, res)
       },
     })
+  }
 
   ctx.effect(() => {
     const disposers = [
       register('exact', `${API}/meta`, metaHandler),
       register('prefix', CESIUM_ROUTE, cesiumHandler),
       register('prefix', TILES_ROUTE, (req, res) => tilesHandler(req, res, allowedDirs)),
-      register('prefix', REMOTE_ROUTE, remoteHandler),
+      // `lookup` is an optional test seam for the proxy's DNS guard; production
+      // leaves it undefined so `blockedHostAsync` uses node:dns/promises.
+      register('prefix', REMOTE_ROUTE, (req, res) => remoteHandler(req, res, { lookup })),
       register('exact', `${API}/scan`, (req, res) => scanHandler(req, res, allowedDirs, directories.rememberScannedDirectory)),
-      register('exact', `${SOURCES_ROUTE}/${TOKEN}`, (req, res) =>
-        req.method === 'GET' ? sourcesHandler(req, res) : req.method === 'PUT' ? saveSourcesHandler(req, res) : sendText(res, 405, 'method not allowed'),
-      ),
-      register('exact', `${DIRECTORIES_ROUTE}/${TOKEN}`, (req, res) =>
-        req.method === 'GET' ? directoriesHandler(() => directories.list(), req, res) : sendText(res, 405, 'method not allowed'),
-      ),
+      register('exact', `${SOURCES_ROUTE}/${TOKEN}`, (req, res) => (req.method === 'GET' ? sourcesHandler(req, res) : saveSourcesHandler(req, res))),
+      register('exact', `${DIRECTORIES_ROUTE}/${TOKEN}`, (req, res) => directoriesHandler(() => directories.list(), req, res)),
       register('exact', `${SCENE_ROUTE}/${TOKEN}`, sceneSnapshotHandler),
       register('exact', `${INJECT_ROUTE}/${TOKEN}`, (req, res) => injectHandler(ctx, req, res)),
       register('exact', `${API}/vision/${TOKEN}`, createVisionHandler(ctx, { getService })),
@@ -354,6 +402,7 @@ export function registerRoutes(ctx, { allowedDirs, bridge, directories, getServi
       register('exact', BRIDGE_ROUTE, bridgeHandler(bridge)),
       register('exact', CAPTURE_ROUTE, captureHandler),
       register('exact', INSPECT_ROUTE, (req, res) => inspectHandler(req, res, allowedDirs)),
+      // capturesHandler repeats the GET/HEAD guard on its own (defense in depth).
       register('prefix', FILES_ROUTE, capturesHandler),
     ]
     return () => {

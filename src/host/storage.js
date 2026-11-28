@@ -5,8 +5,8 @@
  */
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
-import { join } from 'node:path'
-import { CAPTURES_DIR, EXPORTS_DIR, FILES_ROUTE, MAX_CAPTURE_BODY, MAX_CAPTURE_FILES, MAX_EXPORT_FILES, MAX_REPORT_BODY, REPORT_FORMATS, TOKEN } from './constants.js'
+import { extname, join } from 'node:path'
+import { CAPTURE_EXTENSIONS, CAPTURES_DIR, EXPORTS_DIR, FILES_ROUTE, MAX_CAPTURE_BODY, MAX_CAPTURE_FILES, MAX_EXPORT_FILES, MAX_REPORT_BODY, REPORT_FORMATS, TOKEN } from './constants.js'
 import { decodeSegment, sanitizeLabel, segments, timeStamp } from './paths.js'
 import { requestPath, sendJson, sendText, serveFile, subPath } from './http.js'
 import { pruneByMtime } from './fs-util.js'
@@ -159,7 +159,11 @@ export async function reportHandler(req, res) {
     for await (const chunk of req) {
       body += chunk
       if (body.length > MAX_REPORT_BODY) {
-        req.destroy()
+        // Answer before tearing the socket down: destroying the request first
+        // resets the connection and the client only sees ECONNRESET.
+        req.pause?.()
+        res.once?.('finish', () => req.destroy())
+        if (typeof res.once !== 'function') req.destroy()
         return sendText(res, 413, 'payload too large')
       }
     }
@@ -210,7 +214,11 @@ export async function captureHandler(req, res) {
     for await (const chunk of req) {
       body += chunk
       if (body.length > MAX_CAPTURE_BODY) {
-        req.destroy()
+        // Answer before tearing the socket down: destroying the request first
+        // resets the connection and the client only sees ECONNRESET.
+        req.pause?.()
+        res.once?.('finish', () => req.destroy())
+        if (typeof res.once !== 'function') req.destroy()
         return sendText(res, 413, 'payload too large')
       }
     }
@@ -277,5 +285,12 @@ export function capturesHandler(req, res) {
   const parts = segments(raw)
   const name = parts.length === 2 && parts[0] === TOKEN ? decodeSegment(parts[1]) : null
   if (name === null || !/^[A-Za-z0-9._-]+$/.test(name)) return sendText(res, 403, 'forbidden')
+  // A capture folder is an image store, not a web root. Refuse every extension
+  // outside CAPTURE_EXTENSIONS before serveFile can attach a MIME type from the
+  // shared table: an .html/.svg/.js payload that somehow sits in captures must
+  // never come back with an active same-origin content type. Unknown extensions
+  // answer exactly like a missing file, so a probe cannot tell them apart (the
+  // same rule `/tiles` applies to data folders).
+  if (!CAPTURE_EXTENSIONS.has(extname(name).toLowerCase())) return sendText(res, 404, 'not found')
   serveFile(req, res, CAPTURES_DIR, name, 'no-store')
 }

@@ -6,7 +6,7 @@
 import { dirname } from 'node:path'
 import { INSPECT_FETCH_TIMEOUT_MS, MAX_INSPECT_TILESETS } from '../constants.js'
 import { INSPECT_FORBIDDEN_MESSAGE, INSPECT_SUPPORTED_EXTENSIONS, InspectError, MAX_GLB_CONTENT_CHECKS, inspectAllowedLocalPath, inspectBoundingVolume, inspectDeepContents, inspectDocTiles, inspectExternalLoadIssueCode, inspectFetchRemote, inspectGlbHeaderLocal, inspectGlbHeaderRemote, inspectIssue, inspectLocalPath, inspectParseJson, inspectReadLocalJson, inspectRemaining, inspectSourceLabel, normalizeInspectRuntime } from './fetch.js'
-import { blockedHost } from '../paths.js'
+import { blockedHostAsync } from '../paths.js'
 import { isPlainObject } from '../sanitize.js'
 import { scrubToken } from '../session.js'
 
@@ -22,7 +22,7 @@ function inspectRootGeometricError(doc) {
  * KHR_gaussian_splatting datasets were reported as mesh. This pass is cheap:
  * at most MAX_GLB_CONTENT_CHECKS headers and only the JSON chunk of each GLB.
  */
-async function detectContentKinds(state, allowedDirs, deadline) {
+async function detectContentKinds(state, allowedDirs, deadline, guard = {}) {
   const seen = new Set()
   let checked = 0
   for (const item of state.contentRefs) {
@@ -40,7 +40,7 @@ async function detectContentKinds(state, allowedDirs, deadline) {
       if (target === null) continue
       header = await inspectGlbHeaderLocal(target, deadline)
     } else {
-      header = await inspectGlbHeaderRemote(item.resolved.value, deadline)
+      header = await inspectGlbHeaderRemote(item.resolved.value, deadline, guard)
     }
     if (header === null) continue
     state.contentChecked = checked
@@ -65,13 +65,17 @@ export async function analyzeTileset(source, options = {}) {
   const allowedDirs = options.allowedDirs instanceof Set || Array.isArray(options.allowedDirs) ? options.allowedDirs : []
   const deep = options.deep === true
   const runtime = normalizeInspectRuntime(options.runtime)
+  // `lookup` is the offline test seam for the DNS guard shared with the proxy.
+  const guard = typeof options.lookup === 'function' ? { lookup: options.lookup } : {}
   const deadline = Date.now() + INSPECT_FETCH_TIMEOUT_MS
   let rootLocation
   if (source.kind === 'local') {
     const target = await inspectLocalPath(source.path, allowedDirs)
     rootLocation = { kind: 'local', value: target, dir: dirname(target) }
   } else {
-    if (blockedHost(source.url)) throw new InspectError('forbidden', 'the remote tileset URL points at a local or private address. Use a public http(s) URL.')
+    // Resolve before fetching: a public DNS name that points at loopback or a
+    // private range is refused exactly like a literal `127.0.0.1` would be.
+    if (await blockedHostAsync(source.url, guard)) throw new InspectError('forbidden', 'the remote tileset URL points at a local or private address. Use a public http(s) URL.')
     rootLocation = { kind: 'remote', value: source.url }
   }
   const state = {
@@ -116,7 +120,7 @@ export async function analyzeTileset(source, options = {}) {
         if (!entry.isRoot) entry.location = { ...entry.location, value: target, dir: dirname(target) }
         loaded = await inspectReadLocalJson(target, deadline)
       } else {
-        loaded = await inspectFetchRemote(entry.location.value, deadline)
+        loaded = await inspectFetchRemote(entry.location.value, deadline, 'GET', guard)
       }
     } catch (error) {
       if (entry.isRoot) throw error
@@ -163,7 +167,7 @@ export async function analyzeTileset(source, options = {}) {
   // declares KHR_gaussian_splatting inside each GLB, so the tileset document
   // alone cannot tell splat data from mesh data. Read a bounded number of GLB
   // JSON chunks (never the binary chunks) before deciding the content kind.
-  await detectContentKinds(state, allowedDirs, deadline)
+  await detectContentKinds(state, allowedDirs, deadline, guard)
   const hasSplatExtension = state.extensionsUsed.has('KHR_gaussian_splatting') || state.extensionsRequired.has('KHR_gaussian_splatting')
   if (hasSplatExtension) state.gaussianSplatSource = state.gaussianSplatSource ?? 'tileset'
   state.kinds.spz = state.spzCount > 0 || state.kinds.spz === true
@@ -191,7 +195,7 @@ export async function analyzeTileset(source, options = {}) {
   } else if (state.kinds.glb > 0) {
     inspectIssue(state.issues, 'info', 'content_glb_mesh', `inspected ${state.contentChecked} GLB header(s); no Gaussian-splatting extension found.`)
   }
-  if (deep) await inspectDeepContents(state, source, deadline, allowedDirs)
+  if (deep) await inspectDeepContents(state, source, deadline, allowedDirs, guard)
   // The issue list itself stays at the limit; the truncation count is a
   // separate field so `issues` never grows past MAX_INSPECT_ISSUES.
   const droppedIssues = Number.isInteger(state.issues.dropped) ? state.issues.dropped : 0

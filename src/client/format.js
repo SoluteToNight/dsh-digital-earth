@@ -9,11 +9,46 @@ import { t } from './i18n.js'
     //#region helpers ----------------------------------------------------------
 
     const message = (error) => (error instanceof Error ? error.message : String(error))
-    // Tool results are model-facing: never leak the plugin-instance token that
-    // guards /tiles and /files, so an Agent cannot mutate the local allowlist.
+    // Tool results are model-facing: never leak a process token that guards a
+    // local file route. Two shapes reach this page:
+    //   - this plugin's own 16-char base64url token in `/api/3dviewer/(tiles|files)/`;
+    //   - a sibling plugin's long token anywhere under its `/api/<plugin>/` prefix
+    //     (a layer loaded through the extension service keeps that URL verbatim,
+    //     and `earth_scene status` / `list` / `load` echo it back).
+    // Long opaque segments are replaced by `<token>`; route ids keep their shape
+    // so ordinary links (`.../outputs/<runid>/file.png`, UUIDs, timestamps) stay
+    // readable. No sibling route prefix is hardcoded here on purpose.
+    const UUID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    // `run_…`, `layer-…`: an id is a SHORT lowercase word plus a machine-id
+    // suffix (a UUID or >=16 hex), nothing more. "Any lowercase segment with a
+    // separator" would exempt real tokens too — `randomBytes(n).toString('base64url')`
+    // starts lowercase and carries `-`/`_`; measured ~3% of 43-char tokens.
+    // A mixed-case / base64 payload stays opaque even behind a word prefix.
+    const ID_SEGMENT = /^[a-z][a-z0-9]{0,15}[_-](?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{16,})$/
+    const HEX_TOKEN_SEGMENT = /^[0-9a-fA-F]{32,}$/
+    const B64URL_TOKEN_SEGMENT = /^[A-Za-z0-9_-]{32,}$/
+    const looksLikeToken = (segment) =>
+      HEX_TOKEN_SEGMENT.test(segment) ||
+      (B64URL_TOKEN_SEGMENT.test(segment) && !UUID_SEGMENT.test(segment) && !ID_SEGMENT.test(segment))
+    const redactApiPath = (value) => {
+      const marker = '/api/'
+      const start = value.indexOf(marker)
+      if (start < 0) return value
+      const head = value.slice(0, start + marker.length)
+      const rest = value.slice(start + marker.length)
+      // Only path segments are inspected: a query/hash suffix is kept verbatim.
+      const suffixAt = rest.search(/[?#]/)
+      const path = suffixAt < 0 ? rest : rest.slice(0, suffixAt)
+      const suffix = suffixAt < 0 ? '' : rest.slice(suffixAt)
+      // segments[0] is the plugin name itself; tokens sit in the later segments.
+      const redacted = path
+        .split('/')
+        .map((segment, index) => (index > 0 && looksLikeToken(segment) ? '<token>' : segment))
+      return head + redacted.join('/') + suffix
+    }
     const redactUrl = (value) =>
       typeof value === 'string'
-        ? value.replace(/\/api\/3dviewer\/(tiles|files)\/[^/]+\//g, '/api/3dviewer/$1/<token>/')
+        ? redactApiPath(value.replace(/\/api\/3dviewer\/(tiles|files)\/[^/]+\//g, '/api/3dviewer/$1/<token>/'))
         : value
     const b64url = (value) => {
       const bytes = new TextEncoder().encode(value)

@@ -1,13 +1,14 @@
 name: CI
 
 # 每次 push / PR 到 main 或 develop 都跑：
-#   安装构建依赖 → 语法检查 → 客户端产物一致性 → 架构预算 → node:test 结构/行为测试
+#   安装构建依赖 → 语法检查 → 客户端产物一致性 → 尺寸指引(advisory) → node:test 结构/行为测试
 #   → 打包清单 → 真实打包冒烟（解包后 import 宿主入口）。
 # publish.yml 会在发布前独立重跑同一组校验，不依赖本工作流的结论。
 #
 # v1.5 起 client.js 由 src/client 经 esbuild 构建（唯一 devDependency，仅构建期使用），
 # 所以这里需要 npm ci；运行期依赖仍然是零。`build:client --check` 保证「源码改了
-# 但产物没重建」的提交无法通过 CI，`scripts/check-size.mjs` 阻止单文件重新长成巨石。
+# 但产物没重建」的提交无法通过 CI；`scripts/check-size.mjs` 是软性尺寸指引，
+# 单文件越过目标只打 WARN 供评审拆分，不会让这一步变红。
 
 on:
   push:
@@ -57,11 +58,17 @@ jobs:
       - name: Client artifact is up to date
         run: npm run build:client -- --check
 
-      - name: Architecture budgets
+      - name: Size guide (advisory)
+        # 软性尺寸指引：超限只在日志里打 WARN，不设置非零退出码，不阻塞 CI。
         run: node scripts/check-size.mjs
 
       - name: Structural tests
-        run: node --test
+        # 空套件守卫：先确认 test/ 下仍有匹配的测试文件，再用 node --test
+        # 跑完整套件。裸 node --test 在零匹配时退出 0，会把「测试被误删或
+        # 改名」读成「全绿」。
+        run: |
+          node scripts/test.mjs --guard
+          node --test
 
       - name: Package manifest
         run: npm pack --dry-run

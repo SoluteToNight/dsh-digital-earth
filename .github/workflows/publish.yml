@@ -61,11 +61,16 @@ jobs:
         # 发布出去的 client.js 必须与 src/client 一致，否则用户装到的是旧面板。
         run: npm run build:client -- --check
 
-      - name: Architecture budgets
+      - name: Size guide (advisory)
+        # 与 ci.yml 相同：软性尺寸指引，超限只告警，不阻塞发布。
         run: node scripts/check-size.mjs
 
       - name: Structural tests
-        run: node --test
+        # 与 ci.yml 相同：先过空套件守卫，再用 node --test 跑完整套件，
+        # 保证发布前真的跑了测试。
+        run: |
+          node scripts/test.mjs --guard
+          node --test
 
       - name: Package manifest
         run: npm pack --dry-run
