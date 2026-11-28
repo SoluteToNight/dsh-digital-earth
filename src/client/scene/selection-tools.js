@@ -18,13 +18,13 @@ import {
   polygonPerimeterMeters,
   rectScreenRing,
   ringToPolygon,
-  sampleLassoPath,
 } from './screen-geodesy.js'
 import { createPointerIntent, watchPointerCancellation } from './pointer-intent.js'
 import { rowsInScreenBox } from './screen-intersection.js'
 import { captureSelectionFrame, createScreenSelectionOverlay, usableSurfaceRing } from './selection-frame.js'
 
 const sessions = new WeakMap()
+const listenerSets = new WeakMap()
 const SELECTION_COLOR = '#22d3ee'
 const MIN_DRAG_PX = 4
 
@@ -41,6 +41,18 @@ export function isSelectionActive(viewer) {
 export function peekSelection(viewer) {
   const tool = viewer ? sessions.get(viewer) : null
   return tool && typeof tool.getSelection === 'function' ? tool.getSelection() : null
+}
+
+/** Subscribe to selection commit/cancel/clear events on a viewer (works even before session creation). */
+export function subscribeSelection(viewer, listener) {
+  if (!viewer || typeof listener !== 'function') return () => {}
+  let set = listenerSets.get(viewer)
+  if (!set) {
+    set = new Set()
+    listenerSets.set(viewer, set)
+  }
+  set.add(listener)
+  return () => set.delete(listener)
 }
 
 /**
@@ -87,10 +99,29 @@ export function getSelectionTool(viewer, deps) {
 
 function createSelectionSession(viewer) {
   const screenOverlay = createScreenSelectionOverlay(viewer)
+  const emit = (type, selection = null) => {
+    const set = listenerSets.get(viewer)
+    if (!set) return
+    for (const fn of [...set]) {
+      try { fn({ type, selection, mode: state.mode }) } catch { /* listener errors stay isolated */ }
+    }
+  }
+  const notifyCommit = (selection) => {
+    tool.deps?.onCommit?.(selection)
+    emit('commit', selection)
+  }
+  const notifyCancel = () => {
+    tool.deps?.onCancel?.()
+    emit('cancel', state.selection)
+  }
+  const notifyClear = () => {
+    tool.deps?.onClear?.()
+    emit('clear', null)
+  }
   const state = {
     mode: null,
     dragStart: null,
-    lassoPath: [],
+    polygonPath: [],
     lastMoveAt: 0,
     lastScreenRing: [],
     previewPositions: [],
@@ -230,14 +261,22 @@ function createSelectionSession(viewer) {
       screenRing = ground.points.map((point) => Cesium.SceneTransforms.worldToWindowCoordinates(viewer.scene, point.cartesian)).filter(Boolean)
     }
     const frame = captureSelectionFrame(viewer, screenRing)
-    if (!usableSurfaceRing(ground)) {
+    const ringCandidate = kind === 'vision' && ground?.points?.length >= 3 ? { ...ground, complete: true } : ground
+    if (!usableSurfaceRing(ringCandidate)) {
       state.selection = { kind: 'screen', requested_kind: kind, frame, complete: false, approximate: true, created_at: now() }
       toast(t('selection.surfaceUnavailable'))
-      tool.deps?.onCommit?.(state.selection)
+      notifyCommit(state.selection)
       return
     }
     const last = ground.ring[ground.ring.length - 1]
     const ring = last && last[0] === ground.ring[0][0] && last[1] === ground.ring[0][1] ? ground.ring.slice() : [...ground.ring, ground.ring[0].slice()]
+    const totalSamples = ground.points.length + (ground.misses ?? 0)
+    const missRatio =
+      typeof ground.missRatio === 'number'
+        ? ground.missRatio
+        : totalSamples > 0 && ground.misses > 0
+          ? Math.round((ground.misses / totalSamples) * 1000) / 1000
+          : 0
     const selection = {
       kind,
       ring,
@@ -247,7 +286,10 @@ function createSelectionSession(viewer) {
       perimeter_m: polygonPerimeterMeters(ring),
       heightRange: ground.heightRange,
       complete: ground.complete,
-      misses: ground.misses,
+      misses: ground.misses ?? 0,
+      miss_ratio: missRatio,
+      depth_source: ground.depth_source ?? (kind === 'vision' ? 'scene_depth' : 'screen_surface'),
+      warnings: Array.isArray(ground.warnings) ? ground.warnings.slice() : [],
       created_at: now(),
       frame,
       approximate: true,
@@ -256,7 +298,7 @@ function createSelectionSession(viewer) {
     drawCommittedShape(Cesium, selection)
     state.selection = selection
     if (!ground.complete) toast(t('selection.partial'))
-    tool.deps?.onCommit?.(selection)
+    notifyCommit(selection)
   }
 
   /**
@@ -289,7 +331,7 @@ function createSelectionSession(viewer) {
     }
     state.selection = selection
     drawCommittedShape(Cesium, selection)
-    tool.deps?.onCommit?.(selection)
+    notifyCommit(selection)
     return selection
   }
 
@@ -327,12 +369,12 @@ function createSelectionSession(viewer) {
       /* the readout still works without a rendered marker */
     }
     state.selection = selection
-    tool.deps?.onCommit?.(selection)
+    notifyCommit(selection)
   }
 
   function commitVision(ground) {
     const Cesium = tool.deps?.getCesium?.()
-    if (!Cesium || ground?.complete !== true || !Array.isArray(ground.points) || ground.points.length < 3) return false
+    if (!Cesium || !Array.isArray(ground?.points) || ground.points.length < 3) return false
     cancel()
     tool.deps?.onActivate?.()
     clearSelection()
@@ -352,19 +394,19 @@ function createSelectionSession(viewer) {
     state.dragStart = null
     if (!Cesium || screenRing.length < 3) {
       toast(t('selection.tooSmall'))
-      tool.deps?.onCancel?.()
+      notifyCancel()
       return
     }
     const ground = groundRingFromScreen(viewer, Cesium, screenRing)
     commitSelection(Cesium, ground, 'rectangle', screenRing)
   }
 
-  function finishLasso() {
+  function finishPolygon() {
     const Cesium = tool.deps?.getCesium?.()
-    const path = sampleLassoPath(state.lassoPath)
+    const path = state.polygonPath.slice()
     clearObjectBox()
     state.mode = null
-    state.lassoPath = []
+    state.polygonPath = []
     destroyHandler()
     restoreCamera()
     removeEntity(state.previewEntity)
@@ -372,11 +414,11 @@ function createSelectionSession(viewer) {
     state.previewPositions = []
     if (!Cesium || path.length < 3) {
       toast(t('selection.tooSmall'))
-      tool.deps?.onCancel?.()
+      notifyCancel()
       return
     }
     const ground = groundRingFromScreen(viewer, Cesium, path)
-    commitSelection(Cesium, ground, 'lasso', path)
+    commitSelection(Cesium, ground, 'polygon', path)
   }
 
   function finishObjects() {
@@ -387,19 +429,19 @@ function createSelectionSession(viewer) {
     restoreCamera()
     clearObjectBox()
     if (!Cesium || !rect) {
-      tool.deps?.onCancel?.()
+      notifyCancel()
       return
     }
     const rows = tool.deps?.getOverlayRows?.() ?? []
     const selected = rowsInScreenBox(Cesium, viewer, rows, rect)
     if (selected.length === 0) {
       toast(t('selection.objectsEmpty'))
-      tool.deps?.onCancel?.()
+      notifyCancel()
       return
     }
     const selection = { kind: 'objects', rows: selected, frame: captureSelectionFrame(viewer, rectScreenRing({ x: rect.x1, y: rect.y1 }, { x: rect.x2, y: rect.y2 }, 1)), created_at: now() }
     state.selection = selection
-    tool.deps?.onCommit?.(selection)
+    notifyCommit(selection)
   }
 
   function cancel() {
@@ -409,7 +451,7 @@ function createSelectionSession(viewer) {
     }
     state.mode = null
     state.dragStart = null
-    state.lassoPath = []
+    state.polygonPath = []
     state.previewPositions = []
     state.lastScreenRing = []
     destroyHandler()
@@ -417,7 +459,7 @@ function createSelectionSession(viewer) {
     removeEntity(state.previewEntity)
     state.previewEntity = null
     clearObjectBox()
-    tool.deps?.onCancel?.()
+    notifyCancel()
   }
 
   function start(mode = 'rect') {
@@ -429,9 +471,9 @@ function createSelectionSession(viewer) {
     cancel()
     tool.deps?.onActivate?.()
     clearSelection()
-    state.mode = mode === 'point' || mode === 'lasso' || mode === 'objects' ? mode : 'rect'
+    state.mode = mode === 'point' || mode === 'polygon' || mode === 'objects' ? mode : 'rect'
     state.dragStart = null
-    state.lassoPath = []
+    state.polygonPath = []
     state.lastMoveAt = 0
     state.lastScreenRing = []
     state.previewPositions = []
@@ -453,31 +495,27 @@ function createSelectionSession(viewer) {
           destroyHandler()
           commitPoint(Cesium, ground, event.position)
         }, Cesium.ScreenSpaceEventType.LEFT_CLICK)
-      } else if (state.mode === 'lasso') {
+      } else if (state.mode === 'polygon') {
+        const addVertex = (position) => {
+          if (!position) return
+          const last = state.polygonPath[state.polygonPath.length - 1]
+          if (last && Math.hypot(position.x - last.x, position.y - last.y) < 3) return
+          state.polygonPath.push({ x: position.x, y: position.y })
+        }
         handler.setInputAction((event) => {
-          if (!event?.position) return
-          state.lassoPath = [{ x: event.position.x, y: event.position.y }]
-          disableCamera()
-        }, Cesium.ScreenSpaceEventType.LEFT_DOWN)
+          if (!state.mode || !event?.position) return
+          addVertex(event.position)
+          screenOverlay.update(state.polygonPath)
+        }, Cesium.ScreenSpaceEventType.LEFT_CLICK)
         handler.setInputAction((event) => {
-          if (!state.mode || state.lassoPath.length === 0 || !event?.endPosition) return
-          const point = event.endPosition
-          const last = state.lassoPath[state.lassoPath.length - 1]
-          if (Math.hypot(point.x - last.x, point.y - last.y) < 4) return
-          state.lassoPath.push({ x: point.x, y: point.y })
-          const previewPath = sampleLassoPath(state.lassoPath, { minSpacing: 4, maxPoints: 80 })
-          screenOverlay.update(previewPath)
+          if (!state.mode || state.polygonPath.length === 0 || !event?.endPosition) return
+          screenOverlay.update([...state.polygonPath, { x: event.endPosition.x, y: event.endPosition.y }])
         }, Cesium.ScreenSpaceEventType.MOUSE_MOVE)
         handler.setInputAction((event) => {
           if (!state.mode) return
-          if (event?.position) {
-            const last = state.lassoPath[state.lassoPath.length - 1]
-            if (!last || Math.hypot(event.position.x - last.x, event.position.y - last.y) >= 1) {
-              state.lassoPath.push({ x: event.position.x, y: event.position.y })
-            }
-          }
-          finishLasso()
-        }, Cesium.ScreenSpaceEventType.LEFT_UP)
+          addVertex(event?.position)
+          finishPolygon()
+        }, Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK)
       } else if (state.mode === 'objects') {
         handler.setInputAction((event) => {
           if (!event?.position) return
@@ -529,6 +567,10 @@ function createSelectionSession(viewer) {
       if (typeof document !== 'undefined') {
         state.keyHandler = (event) => {
           if (event.key === 'Escape') cancel()
+          else if (event.key === 'Enter' && state.mode === 'polygon') {
+            event.preventDefault()
+            finishPolygon()
+          }
         }
         document.addEventListener('keydown', state.keyHandler)
       }
@@ -547,7 +589,7 @@ function createSelectionSession(viewer) {
     clearEntities()
     clearObjectBox()
     state.selection = null
-    state.lassoPath = []
+    state.polygonPath = []
     state.previewPositions = []
     state.lastScreenRing = []
   }
@@ -555,7 +597,7 @@ function createSelectionSession(viewer) {
   function clear() {
     cancel()
     clearSelection()
-    tool.deps?.onClear?.()
+    notifyClear()
   }
 
   function exportGeoJSON() {
@@ -589,6 +631,9 @@ function createSelectionSession(viewer) {
             height_max_m: selection.heightRange ? round(selection.heightRange.max) : null,
             height_mean_m: selection.heightRange ? round(selection.heightRange.mean) : null,
             complete: selection.complete,
+            ...(typeof selection.misses === 'number' && selection.misses > 0 ? { misses: selection.misses, miss_ratio: selection.miss_ratio ?? 0 } : {}),
+            ...(selection.depth_source ? { depth_source: selection.depth_source } : {}),
+            ...(Array.isArray(selection.warnings) && selection.warnings.length > 0 ? { warnings: selection.warnings } : {}),
             approximate: selection.approximate === true,
             source: selection.source ?? 'manual',
             height_reference: 'ellipsoid',
@@ -617,6 +662,9 @@ function createSelectionSession(viewer) {
     exportGeoJSON,
     selectAreaAround,
     commitVision,
+    subscribe(fn) {
+      return subscribeSelection(viewer, fn)
+    },
     isActive: () => Boolean(state.mode),
     getMode: () => state.mode,
     getSelection: () => state.selection,

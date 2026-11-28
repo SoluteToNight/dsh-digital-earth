@@ -41,6 +41,11 @@ export const MAX_REPORT_BODY = 16 * 1024 * 1024
 // "Take away" evidence pack: the panel posts a card plus an optional screenshot
 // and the user saves the written files. Page-only: no tool ever mentions it.
 export const EXPORT_ROUTE = `${API}/export`
+// Vector layer export: the page posts a FeatureCollection it already validated
+// and the host writes one .geojson under EXPORTS_DIR. Page-only, like evidence.
+export const EXPORT_VECTOR_ROUTE = `${API}/export/vector`
+/** Export + hand the same bytes to the conversation as a real attachment (F3). */
+export const EXPORT_VECTOR_CHAT_ROUTE = `${API}/export/vector/chat`
 export const MAX_EXPORT_BODY = 16 * 1024 * 1024
 export const MAX_EVIDENCE_JSON = 256 * 1024
 export const MAX_EXPORT_FILES = 200
@@ -123,6 +128,7 @@ export const MIN_MEASURE_POINTS = 2
 export const PANEL_ATTACH_GRACE_MS = 8000
 export const MAX_IMAGERY_SOURCES = 20
 export const MAX_TERRAIN_SOURCES = 10
+export const MAX_RASTER_FRAMES = 60
 export const IMAGERY_TYPES = new Set(['xyz', 'arcgis', 'wms'])
 export const TERRAIN_TYPES = new Set(['arcgis', 'cesium'])
 export const THEME_MODES = new Set(['auto', 'light', 'dark'])

@@ -13,6 +13,7 @@
 import React from 'react'
 import { VisionSelect } from './vision-select.js'
 import { getSelectionTool } from '../scene/selection-tools.js'
+import { coordinateText, groundSourceLabelKey, shownProperties } from '../scene/selection.js'
 
 const h = React.createElement
 
@@ -60,6 +61,7 @@ export function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t
   const [errorLine, setErrorLine] = React.useState('')
   const [exporting, setExporting] = React.useState(false)
   const [visionOpen, setVisionOpen] = React.useState(false)
+  const [showAllProps, setShowAllProps] = React.useState(false)
   const visionPendingRef = React.useRef(false)
   const anchorRef = React.useRef(null)
   const bracketRef = React.useRef(null)
@@ -77,6 +79,7 @@ export function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t
     setBusy(false)
     setErrorLine('')
     setVisionOpen(false)
+    setShowAllProps(false)
   }, [])
   // Tools-card "AI 目标圈选" arms this: the next successful identify opens the
   // vision dialog directly instead of showing a blocking toast.
@@ -96,6 +99,7 @@ export function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t
       setErrorLine('')
       setCard(null)
       setVisionOpen(false)
+      setShowAllProps(false)
       try {
         const result = await controller.identifyAt(position, { signal: request.signal })
         if (!current()) return
@@ -250,15 +254,40 @@ export function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t
   const surface = factOf(card, 'surface_height')
   const object = factOf(card, 'object_height')
   const above = factOf(card, 'above_median')
+  const groundSourceFact = factOf(card, 'ground_source')
   const confidenceChip = (basis) => {
     const tier = CONFIDENCE_TIER[basis] ?? CONFIDENCE_TIER.inferred
     return h('span', { className: `mv-sel-conf ${tier.tone}`, title: t(tier.key) }, t(tier.key))
   }
   const limitations = Array.isArray(card?.limitations) ? card.limitations : []
   const radii = card?.sampling?.radii_m ?? [30, 60, 120]
-  // Batch-table attributes are the real answer to "what is this object"; show a
-  // bounded list (8) so a wide table cannot turn the card into a spreadsheet.
-  const properties = Array.isArray(card?.identity?.properties) ? card.identity.properties.slice(0, 8) : []
+  // Batch-table attributes are the real answer to "what is this object"; start with
+  // a bounded preview and let the user expand all attributes in place.
+  const propertyInfo = shownProperties(card?.identity?.properties)
+  const allProperties = Array.isArray(card?.identity?.properties) ? card.identity.properties : []
+  const properties = showAllProps ? allProperties : propertyInfo.shown
+  const hitKindKey = `selection.hitKind.${card?.identity?.kind ?? 'scene'}`
+  const featureId = card?.identity?.featureId
+  const samplingMin = card?.sampling?.min
+  const samplingMax = card?.sampling?.max
+  const samplingSpread = card?.sampling?.spread
+  const lonLat = coordinateText(card?.point)
+  // Clipboard may be unavailable (insecure context, denied permission): copying is
+  // a convenience, so a failure is a toast, never an error dialog.
+  const copyCoordinates = () => {
+    if (lonLat === '') return
+    const done = () => showToast(t('selection.copied'))
+    try {
+      const clipboard = globalThis.navigator?.clipboard
+      if (clipboard && typeof clipboard.writeText === 'function') {
+        Promise.resolve(clipboard.writeText(lonLat)).then(done, () => showToast(t('selection.copyFailed')))
+        return
+      }
+    } catch {
+      /* fall through to the toast below */
+    }
+    showToast(t('selection.copyFailed'))
+  }
   // The card stays quiet: only the one caveat a user must not miss stays visible,
   // and it is a single small line. The full unknowns/limitations still travel in
   // the exported evidence JSON.
@@ -289,7 +318,7 @@ export function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t
       : null,
     card && visionOpen
       ? h(VisionSelect, { controller, anchor: anchorRef.current, t, onClose: () => setVisionOpen(false), onCommit: onVisionCommit,
-          onManual: () => { onVisionManual?.(); getSelectionTool(controller.getViewer(), { getCesium: controller.getCesium, t, showToast })?.start('lasso') } })
+          onManual: () => { onVisionManual?.(); getSelectionTool(controller.getViewer(), { getCesium: controller.getCesium, t, showToast })?.start('polygon') } })
       : null,
     card && !visionOpen
       ? h(
@@ -306,11 +335,31 @@ export function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t
             ),
           ),
           h('h3', null, card.identity?.name ?? t(TITLE_KEY[card.identity?.kind] ?? TITLE_KEY.tile_feature)),
+          h('p', { className: 'layer' }, card.layer?.name ?? t('selection.unknownLayer')),
           h(
-            'p',
-            { className: 'layer' },
-            `${card.layer?.name ?? t('selection.unknownLayer')} · ${card.point.lon.toFixed(5)}, ${card.point.lat.toFixed(5)}`,
+            'div',
+            { className: 'mv-sel-meta' },
+            h('span', { className: 'mv-sel-meta-chip' }, t(hitKindKey)),
+            groundSourceFact
+              ? h('span', { className: 'mv-sel-meta-chip' }, t(groundSourceLabelKey(groundSourceFact.value)))
+              : null,
+            featureId != null
+              ? h('span', { className: 'mv-sel-meta-chip' }, t('selection.featureId', { id: featureId }))
+              : null,
           ),
+          lonLat !== ''
+            ? h(
+                'div',
+                { className: 'coords' },
+                h('span', { className: 'key' }, t('selection.coordinates')),
+                h('code', { title: t('selection.copyCoords') }, lonLat),
+                h(
+                  'button',
+                  { type: 'button', className: 'mv-icon-btn', title: t('selection.copyCoords'), 'aria-label': t('selection.copyCoords'), onClick: copyCoordinates },
+                  '⧉',
+                ),
+              )
+            : null,
           h(
             'div',
             { className: 'facts' },
@@ -352,7 +401,13 @@ export function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t
             ? h(
                 'div',
                 { className: 'props' },
-                h('span', { className: 'props-title' }, t('selection.properties')),
+                h(
+                  'span',
+                  { className: 'props-title' },
+                  propertyInfo.hidden > 0
+                    ? t('selection.propertiesCount', { shown: properties.length, total: propertyInfo.total })
+                    : t('selection.properties'),
+                ),
                 ...properties.map((property, index) =>
                   h(
                     'div',
@@ -361,6 +416,36 @@ export function SelectionOverlay({ active, apiRef, controller, renderSnapshot, t
                     h('b', { title: property.value }, property.value),
                   ),
                 ),
+                propertyInfo.hidden > 0
+                  ? h(
+                      React.Fragment,
+                      null,
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'mv-sel-props-toggle',
+                          'aria-expanded': showAllProps,
+                          title: t('selection.propertiesMore', { n: propertyInfo.hidden }),
+                          onClick: () => setShowAllProps((open) => !open),
+                        },
+                        showAllProps
+                          ? t('selection.propertiesCollapse', { shown: propertyInfo.shown.length })
+                          : t('selection.propertiesShowAll', { total: propertyInfo.total }),
+                      ),
+                    )
+                  : null,
+              )
+            : null,
+          samplingMin != null && samplingMax != null
+            ? h(
+                'p',
+                { className: 'sampling' },
+                t('selection.neighborBand', {
+                  min: Math.round(samplingMin),
+                  max: Math.round(samplingMax),
+                  spread: Math.round(samplingSpread ?? 0),
+                }),
               )
             : null,
           h(

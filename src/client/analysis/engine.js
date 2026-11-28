@@ -11,11 +11,13 @@
  * The factory receives lazy ref getters instead of the refs themselves so the
  * module never holds a stale viewer/layer list across panel remounts.
  */
-import { createHeightService } from './height-service.js'
+import { createHeightService, DEFAULT_SAMPLE_BUDGET } from './height-service.js'
 import { resolveAnalysisTarget } from './source-policy.js'
-import { ANALYSIS_ENTITY_PREFIX, ANALYSIS_MIN_SAMPLES, analysisClipPlane, analysisColorAt, analysisInteger, analysisLonLat, analysisObserver, analysisRegion, analysisRound, analysisSunAngles } from './math.js'
+import { ANALYSIS_ENTITY_PREFIX, ANALYSIS_MIN_SAMPLES, PROFILE_MAX_SAMPLES, PROFILE_SURFACE_OFFSET_M, analysisClipPlane, analysisColorAt, analysisInteger, analysisLocalizeClipPlane, analysisLonLat, analysisObserver, analysisRegion, analysisRound, analysisSunAngles, autoProfileSamples, sampleProfileEntries } from './math.js'
 import { formatHeight } from '../format.js'
 import { vectorLabel } from '../scene/vector-style.js'
+import { acquireClipCollection, clipConflictOf, CLIP_OWNER_ANALYSIS } from '../scene/clip-collections.js'
+import { applyAnalysisRestore } from './restore.js'
 
 /**
  * @param {object} deps
@@ -30,8 +32,7 @@ import { vectorLabel } from '../scene/vector-style.js'
  * @param {Function} deps.t          translate function
  */
 export function createAnalysisEngine(deps) {
-  // Local shims with the same names the extracted code used, so the block below is
-  // byte-for-byte the old implementation (only the surrounding closure changed).
+  // Local shims keep the extracted block byte-for-byte the old implementation.
   const analysisRef = deps.state
   const analysisCommandRef = deps.commandRef
   const viewerRef = { get current() { return deps.getViewer() } }
@@ -49,7 +50,8 @@ export function createAnalysisEngine(deps) {
 
       const analysisAdd = (Cesium, viewer, options) => {
         const state = analysisRef.current
-        const descriptor = { group: 'analysis', kind: t('layers.analysis'), title: t(`analysis.title.${state.operation}`), summary: state.layerName ?? '' }
+        const staticStyle = state.operation === 'profile' || state.operation === 'skyline'
+        const descriptor = { group: 'analysis', kind: t('layers.analysis'), title: t(`analysis.title.${state.operation}`), summary: state.layerName ?? '', ...(staticStyle ? { staticStyle: true } : {}) }
         const values = { ...options, id: `${ANALYSIS_ENTITY_PREFIX}${options.id}` }
         const entity = deps.addEntity ? deps.addEntity(values, descriptor) : viewer.entities.add(values)
         state.entities.push(entity)
@@ -60,27 +62,16 @@ export function createAnalysisEngine(deps) {
 
       /** Restore whatever the sunlight or clip operation changed in the scene. */
       const restoreAnalysisScene = () => {
-        const viewer = viewerRef.current
         const restore = analysisRef.current.restore
+        const viewer = viewerRef.current
         if (!viewer || !restore) return
-        try {
-          if (typeof restore.enableLighting === 'boolean') viewer.scene.globe.enableLighting = restore.enableLighting
-          if (typeof restore.shadowMapEnabled === 'boolean') viewer.scene.shadowMap.enabled = restore.shadowMapEnabled
-          if (typeof restore.shouldAnimate === 'boolean') viewer.clock.shouldAnimate = restore.shouldAnimate
-          if (restore.currentTime) viewer.clock.currentTime = restore.currentTime
-          for (const saved of restore.tilesets ?? []) {
-            const layer = layersRef.current.find((item) => item.id === saved.id)
-            if (layer && layer.tileset) layer.tileset.shadows = saved.shadows
-          }
-          // clip: put the tileset's previous clipping planes back (usually none).
-          if (restore.clipping) {
-            const target = restore.clipping.layer
-            if (target && target.tileset) target.tileset.clippingPlanes = restore.clipping.previous ?? undefined
-          }
-        } catch {
-          /* the viewer may be mid-teardown; state restoration is best-effort */
-        }
+        applyAnalysisRestore(viewer, layersRef.current, restore)
         analysisRef.current.restore = null
+      }
+
+      const batchEntities = (viewer, fn) => {
+        viewer?.entities?.suspendEvents?.()
+        try { fn() } finally { viewer?.entities?.resumeEvents?.() }
       }
 
       /** Remove every analysis entity and restore the pre-analysis scene state. */
@@ -88,15 +79,7 @@ export function createAnalysisEngine(deps) {
         const viewer = viewerRef.current
         const state = analysisRef.current
         const cleared = state.operation ? [state.operation] : []
-        if (viewer) {
-          for (const entity of state.entities) {
-            try {
-              viewer.entities.remove(entity)
-            } catch {
-              /* already detached */
-            }
-          }
-        }
+        if (viewer) batchEntities(viewer, () => { for (const entity of state.entities) { try { viewer.entities.remove(entity) } catch {} } })
         state.entities = []
         restoreAnalysisScene()
         state.operation = null
@@ -121,7 +104,6 @@ export function createAnalysisEngine(deps) {
         if (!from || !to) {
           throw new Error('analysis: `from`/`to` must be [lon, lat] pairs. next: pass two legal WGS84 [lon, lat] arrays.')
         }
-        const samples = analysisInteger(args.samples, 32, 8, 64)
         const heightMode = args.source === 'terrain' ? 'terrain' : 'tiles'
         const ellipsoid = viewer.scene.globe.ellipsoid
         const geodesic = new Cesium.EllipsoidGeodesic(
@@ -130,19 +112,18 @@ export function createAnalysisEngine(deps) {
           ellipsoid,
         )
         const length = Number.isFinite(geodesic.surfaceDistance) ? geodesic.surfaceDistance : 0
-        const points = []
-        let withData = 0
-        for (let index = 0; index < samples; index += 1) {
-          const fraction = samples === 1 ? 0 : index / (samples - 1)
-          const carto = geodesic.interpolateUsingFraction(fraction, new Cesium.Cartographic())
-          const probe = carto ? await sampler.sample(carto, { mode: heightMode }) : null
-          const height = probe ? probe.height : null
-          if (height !== null) withData += 1
-          points.push({
-            distance_m: analysisRound(length * fraction, 1),
-            height_m: height === null ? null : analysisRound(height, 1),
-          })
-        }
+        const isAutoSamples = args.samples === undefined || args.samples === null || args.samples === 'auto'
+        const requestedSamples = isAutoSamples ? null : analysisInteger(args.samples, 128, 8, PROFILE_MAX_SAMPLES)
+        const baseSamples = requestedSamples ?? autoProfileSamples(length)
+        const { entries, points, withData } = await sampleProfileEntries({
+          Cesium,
+          geodesic,
+          length,
+          baseSamples,
+          maxPoints: Math.min(PROFILE_MAX_SAMPLES, DEFAULT_SAMPLE_BUDGET),
+          heightMode,
+          sampler,
+        })
         if (withData < ANALYSIS_MIN_SAMPLES) {
           throw new Error(
             heightMode === 'terrain'
@@ -175,59 +156,48 @@ export function createAnalysisEngine(deps) {
           gain_m: analysisRound(gain, 1),
           loss_m: analysisRound(loss, 1),
         }
+        clearAnalysis()
         beginAnalysis('profile', layer)
         const positionAt = (fraction, height) => {
           const carto = geodesic.interpolateUsingFraction(fraction, new Cesium.Cartographic())
-          return Cesium.Cartesian3.fromRadians(carto.longitude, carto.latitude, height + 2)
+          return Cesium.Cartesian3.fromRadians(carto.longitude, carto.latitude, height + PROFILE_SURFACE_OFFSET_M)
         }
-        const step = samples > 1 ? 1 / (samples - 1) : 0
-        for (let index = 1; index < points.length; index += 1) {
-          const left = points[index - 1]
-          const right = points[index]
-          if (left.height_m === null || right.height_m === null) continue
-          const ratio = relief > 0 ? ((left.height_m + right.height_m) / 2 - minimum) / relief : 0
-          const color = analysisColorAt(Cesium, ratio)
-          analysisAdd(Cesium, viewer, {
-            id: `profile-line-${index}`,
-            polyline: {
-              positions: [
-                positionAt((index - 1) * step, left.height_m),
-                positionAt(index * step, right.height_m),
-              ],
-              width: 4.5,
-              arcType: Cesium.ArcType.NONE,
-              material: color,
-              depthFailMaterial: color.withAlpha(0.35),
-            },
-          })
-        }
-        const endpointHeight = (point) => (point.height_m === null ? 0 : point.height_m)
-        const endpointText = (point) => (point.height_m === null ? t('hud.empty') : formatHeight(point.height_m))
-        const marker = (id, fraction, point, color) => {
-          analysisAdd(Cesium, viewer, {
-            id,
-            position: positionAt(fraction, endpointHeight(point)),
-            point: {
-              pixelSize: 10,
-              color,
-              disableDepthTestDistance: Number.POSITIVE_INFINITY,
-            },
-            label: analysisLabel(
-              Cesium,
-              id === 'profile-start'
-                ? t('analysis.start', { value: endpointText(point) })
-                : t('analysis.end', { value: endpointText(point) }),
-            ),
-          })
-        }
-        marker('profile-start', 0, points[0], analysisColorAt(Cesium, 0))
-        marker('profile-end', 1, points[points.length - 1], analysisColorAt(Cesium, 1))
+        batchEntities(viewer, () => {
+          for (let index = 1; index < points.length; index += 1) {
+            const left = points[index - 1]
+            const right = points[index]
+            if (left.height_m === null || right.height_m === null) continue
+            const ratio = relief > 0 ? ((left.height_m + right.height_m) / 2 - minimum) / relief : 0
+            const color = analysisColorAt(Cesium, ratio)
+            analysisAdd(Cesium, viewer, {
+              id: `profile-line-${index}`,
+              polyline: {
+                positions: [positionAt(entries[index - 1].fraction, left.height_m), positionAt(entries[index].fraction, right.height_m)],
+                width: 4.5, arcType: Cesium.ArcType.NONE, material: color, depthFailMaterial: color.withAlpha(0.35),
+              },
+            })
+          }
+          const endpointHeight = (point) => (point.height_m === null ? 0 : point.height_m)
+          const endpointText = (point) => (point.height_m === null ? t('hud.empty') : formatHeight(point.height_m))
+          const marker = (id, fraction, point, color) => {
+            analysisAdd(Cesium, viewer, {
+              id,
+              position: positionAt(fraction, endpointHeight(point)),
+              point: { pixelSize: 10, color, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+              label: analysisLabel(Cesium, id === 'profile-start' ? t('analysis.start', { value: endpointText(point) }) : t('analysis.end', { value: endpointText(point) })),
+            })
+          }
+          marker('profile-start', 0, points[0], analysisColorAt(Cesium, 0))
+          marker('profile-end', 1, points[points.length - 1], analysisColorAt(Cesium, 1))
+        })
         const result = {
           operation: 'profile',
           layer: layer ? layer.name : null,
           from,
           to,
-          samples,
+          samples: points.length,
+          requested_samples: requestedSamples,
+          samples_mode: requestedSamples === null ? 'auto' : 'fixed',
           length_m: analysisRound(length, 1),
           height_mode: heightMode,
           stats,
@@ -253,7 +223,7 @@ export function createAnalysisEngine(deps) {
             'analysis: `from`/`to` must be [lon, lat] pairs. next: pass the observer and a direction target.',
           )
         }
-        const samples = analysisInteger(args.samples, 32, 8, 64)
+        const samples = analysisInteger(args.samples, 128, 8, PROFILE_MAX_SAMPLES)
         const ellipsoid = viewer.scene.globe.ellipsoid
         const geodesic = new Cesium.EllipsoidGeodesic(
           Cesium.Cartographic.fromDegrees(from[0], from[1]),
@@ -309,50 +279,36 @@ export function createAnalysisEngine(deps) {
         }
         let maxPoint = points[0]
         for (const point of points) if (point.angle_deg > maxPoint.angle_deg) maxPoint = point
+        clearAnalysis()
         beginAnalysis('skyline', layer)
         const positionAt = (fraction, height) => {
           const carto = geodesic.interpolateUsingFraction(fraction, new Cesium.Cartographic())
           return Cesium.Cartesian3.fromRadians(carto.longitude, carto.latitude, height + 2)
         }
         const fractionAt = (point) => (length > 0 ? point.distance_m / length : 0)
-        for (let index = 1; index < points.length; index += 1) {
-          const ratio = points.length > 1 ? index / (points.length - 1) : 0
+        batchEntities(viewer, () => {
+          for (let index = 1; index < points.length; index += 1) {
+            const ratio = points.length > 1 ? index / (points.length - 1) : 0
+            analysisAdd(Cesium, viewer, {
+              id: `skyline-line-${index}`,
+              polyline: {
+                positions: [positionAt(fractionAt(points[index - 1]), points[index - 1].height_m), positionAt(fractionAt(points[index]), points[index].height_m)],
+                width: 3, arcType: Cesium.ArcType.NONE, material: analysisColorAt(Cesium, ratio), depthFailMaterial: analysisColorAt(Cesium, ratio).withAlpha(0.35),
+              },
+            })
+          }
           analysisAdd(Cesium, viewer, {
-            id: `skyline-line-${index}`,
-            polyline: {
-              positions: [
-                positionAt(fractionAt(points[index - 1]), points[index - 1].height_m),
-                positionAt(fractionAt(points[index]), points[index].height_m),
-              ],
-              width: 3,
-              arcType: Cesium.ArcType.NONE,
-              material: analysisColorAt(Cesium, ratio),
-              depthFailMaterial: analysisColorAt(Cesium, ratio).withAlpha(0.35),
-            },
+            id: 'skyline-max',
+            position: positionAt(fractionAt(maxPoint), maxPoint.height_m),
+            point: { pixelSize: 10, color: Cesium.Color.fromCssColorString('#ddbb83'), disableDepthTestDistance: Number.POSITIVE_INFINITY },
+            label: analysisLabel(Cesium, t('analysis.skylineMax', { value: formatHeight(maxPoint.height_m), angle: `${maxPoint.angle_deg.toFixed(2)}°` })),
           })
-        }
-        analysisAdd(Cesium, viewer, {
-          id: 'skyline-max',
-          position: positionAt(fractionAt(maxPoint), maxPoint.height_m),
-          point: {
-            pixelSize: 10,
-            color: Cesium.Color.fromCssColorString('#ddbb83'),
-            disableDepthTestDistance: Number.POSITIVE_INFINITY,
-          },
-          label: analysisLabel(
-            Cesium,
-            t('analysis.skylineMax', { value: formatHeight(maxPoint.height_m), angle: `${maxPoint.angle_deg.toFixed(2)}°` }),
-          ),
-        })
-        analysisAdd(Cesium, viewer, {
-          id: 'skyline-eye',
-          position: positionAt(0, eyeHeight),
-          point: {
-            pixelSize: 8,
-            color: Cesium.Color.fromCssColorString('#79b6e8'),
-            disableDepthTestDistance: Number.POSITIVE_INFINITY,
-          },
-          label: analysisLabel(Cesium, t('analysis.skylineEyeValue', { value: formatHeight(eyeHeight) })),
+          analysisAdd(Cesium, viewer, {
+            id: 'skyline-eye',
+            position: positionAt(0, eyeHeight),
+            point: { pixelSize: 8, color: Cesium.Color.fromCssColorString('#79b6e8'), disableDepthTestDistance: Number.POSITIVE_INFINITY },
+            label: analysisLabel(Cesium, t('analysis.skylineEyeValue', { value: formatHeight(eyeHeight) })),
+          })
         })
         const result = {
           operation: 'skyline',
@@ -451,6 +407,7 @@ export function createAnalysisEngine(deps) {
               : 'analysis: [no_height_data] 地形没有返回可采样的高程。next: 在「地图」Tab 打开地形后重试，或改用 source="surface" 做近似。',
           )
         }
+        clearAnalysis()
         beginAnalysis('flood', layer)
         const waterColor = Cesium.Color.fromCssColorString('#2f7fe0').withAlpha(0.38)
         const borderColor = Cesium.Color.fromCssColorString('#9fc7ff')
@@ -464,13 +421,7 @@ export function createAnalysisEngine(deps) {
             outlineColor: borderColor,
           },
         })
-        const corners = [
-          [region.west, region.south],
-          [region.east, region.south],
-          [region.east, region.north],
-          [region.west, region.north],
-          [region.west, region.south],
-        ]
+        const corners = [[region.west, region.south], [region.east, region.south], [region.east, region.north], [region.west, region.north], [region.west, region.south]]
         analysisAdd(Cesium, viewer, {
           id: 'flood-border',
           polyline: {
@@ -485,7 +436,11 @@ export function createAnalysisEngine(deps) {
           position: Cesium.Cartesian3.fromDegrees(middleLon, middleLat, waterHeight + 2),
           label: analysisLabel(Cesium, t('analysis.waterLabel', { value: formatHeight(waterHeight) })),
         })
-        const regionArea = grid * grid * cellArea
+        const totalSamples = grid * grid
+        const missingSamples = Math.max(0, totalSamples - withData)
+        const coverageRatio = totalSamples > 0 ? analysisRound(withData / totalSamples, 4) : 0
+        if (coverageRatio < 0.5 && !sampled.warnings.includes('low_sample_coverage')) sampled.warnings.push('low_sample_coverage')
+        const regionArea = totalSamples * cellArea
         const result = {
           operation: 'flood',
           layer: layer ? layer.name : null,
@@ -495,10 +450,14 @@ export function createAnalysisEngine(deps) {
           cell_area_m2: analysisRound(cellArea, 1),
           area_km2: analysisRound(regionArea / 1e6, 6),
           inundated_km2: analysisRound((inundated * cellArea) / 1e6, 6),
+          unknown_km2: analysisRound((missingSamples * cellArea) / 1e6, 6),
           inundated_ratio: analysisRound(withData > 0 ? inundated / withData : 0, 4),
+          coverage_ratio: coverageRatio,
           depth_max_m: analysisRound(depthMaximum, 2),
           depth_mean_m: analysisRound(inundated > 0 ? depthSum / inundated : 0, 2),
+          samples_total: totalSamples,
           samples_with_data: withData,
+          samples_missing: missingSamples,
           samples_inundated: inundated,
           // Provenance is additive: old fields keep their names/semantics.
           source: floodSource,
@@ -515,15 +474,14 @@ export function createAnalysisEngine(deps) {
 
       const analyzeSunlight = (Cesium, viewer, layer, args) => {
         const date = args.datetime === undefined || args.datetime === null ? new Date() : new Date(args.datetime)
-        if (Number.isNaN(date.getTime())) {
-          throw new Error('analysis: `datetime` must be a valid ISO 8601 date. next: pass an ISO timestamp, or omit it for the current time.')
-        }
+        if (Number.isNaN(date.getTime())) throw new Error('analysis: `datetime` must be a valid ISO 8601 date. next: pass an ISO timestamp, or omit it for the current time.')
         const showShadows = args.show_shadows !== false
         const observer = analysisObserver(Cesium, viewer, layer)
         const sun = analysisSunAngles(Cesium, date, observer)
-        if (!sun) {
-          throw new Error('analysis: 无法计算太阳位置（Cesium 星历不可用）。next: 检查浏览器控制台后重试，或先执行 clear。')
-        }
+        if (!sun) throw new Error('analysis: 无法计算太阳位置（Cesium 星历不可用）。next: 检查浏览器控制台后重试，或先执行 clear。')
+        // A8: all throwable checks passed; replace the previous result now. The
+        // restore snapshot must describe the pre-analysis scene, so clear first.
+        clearAnalysis()
         const scene = viewer.scene
         const restore = {
           enableLighting: scene.globe.enableLighting,
@@ -607,29 +565,42 @@ export function createAnalysisEngine(deps) {
         if (!plane) {
           throw new Error('analysis: 无法计算剖切面。next: 重新加载图层后重试，或改用其他分析。')
         }
+        analysisLocalizeClipPlane(Cesium, plane, tileset, center)
         if (typeof Cesium.ClippingPlaneCollection !== 'function' || typeof Cesium.ClippingPlane !== 'function') {
           throw new Error('analysis: 当前 Cesium 不支持剖切（ClippingPlane）。next: 升级 Cesium 后重试。')
         }
-        const previous = tileset.clippingPlanes ?? null
-        const collection = new Cesium.ClippingPlaneCollection({
-          planes: [new Cesium.ClippingPlane(plane.normal, plane.distance)],
-          enabled: true,
+        // A8: fail before clearing so a registry conflict keeps the old result;
+        // clear() still precedes acquire because it releases the analysis-owned
+        // collection that acquire would otherwise reuse.
+        const conflict = clipConflictOf(tileset)
+        if (conflict === 'swipe') {
+          throw new Error(
+            'analysis: [clip_conflict] 该图层正在被卷帘对比裁剪，两次裁剪无法叠加。next: 先退出卷帘对比，再执行剖切。',
+          )
+        }
+        if (conflict === 'foreign') {
+          throw new Error(
+            'analysis: [clip_conflict] 该图层的裁剪由其他工具控制，本面板无法叠加剖切。next: 先退出该裁剪工具，再执行剖切。',
+          )
+        }
+        clearAnalysis()
+        // Shared registry: one collection per tileset, never replaced while another owner holds it.
+        const acquired = acquireClipCollection(Cesium, tileset, {
+          owner: CLIP_OWNER_ANALYSIS,
+          planes: [{ normal: plane.normal, distance: plane.distance }],
           edgeWidth: 1.0,
-          edgeColor: Cesium.Color.fromCssColorString('#7fd4ff'),
+          edgeColor: Cesium.Color?.fromCssColorString?.('#7fd4ff') ?? undefined,
         })
-        try {
-          tileset.clippingPlanes = collection
-          if (tileset.clippingPlanes !== collection) throw new Error('图层拒绝了 clippingPlanes 赋值')
-        } catch {
-          try {
-            tileset.clippingPlanes = previous ?? undefined
-          } catch {
-            /* detach is best-effort */
+        if (!acquired.ok) {
+          if (acquired.reason === 'conflict') {
+            throw new Error(
+              'analysis: [clip_conflict] 该图层正在被卷帘对比裁剪，两次裁剪无法叠加。next: 先退出卷帘对比，再执行剖切。',
+            )
           }
           throw new Error('analysis: 该图层不支持剖切（clippingPlanes 赋值失败）。next: 换 3D Tiles 图层或重新加载后重试。')
         }
         beginAnalysis('clip', layer)
-        analysisRef.current.restore = { clipping: { layer, previous } }
+        analysisRef.current.restore = { clipping: { layer } }
         const result = {
           operation: 'clip',
           layer: layer.name,
@@ -659,13 +630,12 @@ export function createAnalysisEngine(deps) {
             `analysis: 不支持的分析类型 "${String(args.action)}"。next: 使用 profile / flood / skyline / sunlight / clip / clear。`,
           )
         }
-        // Source/layer resolution lives in source-policy.js: exactly one height
-        // source per run, and a 3DGS layer is never silently sampled.
+        // source-policy.js: one height source per run; a 3DGS layer is never sampled.
         const target = resolveAnalysisTarget({ operation, args, layers: layersRef.current, findLayer })
         args = target.args
         let layer = target.layer
-        // Single active analysis: the new result replaces the previous one.
-        clearAnalysis()
+        // A8: each analyze* body clears the old result after its own validation and
+        // sampling, so a failed run keeps the previous result on screen.
         // One sampler per run: it caches probes and reports which source the
         // heights came from, so the tool result can warn instead of hiding it.
         const sampler = createHeightService({ Cesium, viewer, layer })

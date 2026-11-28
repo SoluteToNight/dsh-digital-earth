@@ -37,9 +37,8 @@ const EXCEPTIONS = new Map([
   // slice lands, so the file can only shrink.
   // v1.5.2 raised it by 46 lines for the hidden-tab capture / authorisation hooks
   // and the per-command watchdog (the layer-kind and reveal-panel helpers were
-  // already extracted to keep most of the growth out).
-  // S1-T5 extracted the recent-directories menu to ui/recent-dirs-menu.js, which
-  // brought the file down to ~2860 lines (target 2880); 2900 keeps a small margin.
+  // already extracted to keep most of the growth out); 2900 keeps a small margin
+  // alongside the v1.6.4 + extension-seam wiring until further extraction.
   ['src/client/viewer/ViewerSurface.js', 2900],
 ])
 

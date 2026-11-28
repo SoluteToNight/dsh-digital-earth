@@ -1,5 +1,5 @@
 /**
- * scene/camera-pose.js — canonical camera pose in a local ENU frame.
+ * scene/camera-pose.js — canonical ENU camera pose math & exact figure pose helpers.
  *
  * Heading is clockwise from north, pitch below the horizon, range to the look-at
  * target and targetOffsetEnu is that target in the anchor's ENU metres. Cesium is
@@ -216,4 +216,198 @@ export function applyCameraPose(Cesium, viewer, anchorWgs84, targetPose) {
   camera.lookAtTransform(Cesium.Matrix4.IDENTITY)
 
   return readCameraPose(Cesium, viewer, anchorWgs84)
+}
+
+const MIN_HEIGHT_M = -1000
+const MAX_HEIGHT_M = 40_000_000
+const MIN_FOV_DEG = 5
+const MAX_FOV_DEG = 175
+
+const cleanZero = (value) => (Object.is(value, -0) || Math.abs(value) < 1e-12 ? 0 : value)
+const roundTo = (value, decimals) => {
+  const factor = 10 ** decimals
+  return cleanZero(Math.round(value * factor) / factor)
+}
+
+function normalizePoseHeading(deg) {
+  const wrapped = ((deg % 360) + 360) % 360
+  return roundTo(wrapped === 360 ? 0 : wrapped, 4)
+}
+
+function normalizeRoll(deg) {
+  let wrapped = ((deg + 180) % 360 + 360) % 360 - 180
+  if (wrapped <= -180) wrapped += 360
+  return roundTo(wrapped, 4)
+}
+
+function cesiumToDegrees(Cesium, radians) {
+  if (!isFiniteNumber(radians)) return null
+  if (typeof Cesium?.Math?.toDegrees === 'function') return Cesium.Math.toDegrees(radians)
+  return radians * RAD_TO_DEG
+}
+
+function cesiumToRadians(Cesium, degrees) {
+  if (typeof Cesium?.Math?.toRadians === 'function') return Cesium.Math.toRadians(degrees)
+  return degrees * DEG_TO_RAD
+}
+
+/**
+ * Capture the exact current camera pose from a Cesium Viewer.
+ * Returns null if the viewer/camera is not ready.
+ */
+export function captureCameraPose(viewer, Cesium) {
+  const camera = viewer?.camera
+  if (!camera) return null
+  let carto = null
+  try {
+    const pos = camera.positionWC ?? camera.position
+    if (pos && typeof Cesium?.Cartographic?.fromCartesian === 'function') {
+      carto = Cesium.Cartographic.fromCartesian(pos)
+    }
+    if (!carto && camera.positionCartographic) {
+      carto = camera.positionCartographic
+    }
+  } catch {
+    return null
+  }
+  const lonDeg = cesiumToDegrees(Cesium, carto?.longitude)
+  const latDeg = cesiumToDegrees(Cesium, carto?.latitude)
+  const height = isFiniteNumber(carto?.height) ? carto.height : null
+  if (lonDeg === null || latDeg === null || height === null) return null
+
+  const headingDeg = cesiumToDegrees(Cesium, camera.heading ?? 0) ?? 0
+  const pitchDeg = cesiumToDegrees(Cesium, camera.pitch ?? -Math.PI / 4) ?? -45
+  const rollDeg = cesiumToDegrees(Cesium, camera.roll ?? 0) ?? 0
+
+  const frustum = camera.frustum ?? {}
+  const orthoWidth = isFiniteNumber(frustum.width) && frustum.width > 0 ? frustum.width : null
+  const rawFovDeg = orthoWidth === null ? cesiumToDegrees(Cesium, frustum.fov) : null
+  const fov = rawFovDeg !== null && rawFovDeg >= MIN_FOV_DEG && rawFovDeg <= MAX_FOV_DEG ? roundTo(rawFovDeg, 4) : null
+
+  const pose = {
+    version: 1,
+    lon: roundTo(lonDeg, 7),
+    lat: roundTo(latDeg, 7),
+    height: roundTo(height, 3),
+    heading: normalizePoseHeading(headingDeg),
+    pitch: roundTo(Math.max(-90, Math.min(90, pitchDeg)), 4),
+    roll: normalizeRoll(rollDeg),
+    fov,
+    projection: orthoWidth !== null ? 'orthographic' : 'perspective',
+  }
+  if (orthoWidth !== null) pose.orthoWidth = roundTo(orthoWidth, 3)
+  return pose
+}
+
+/**
+ * Validate and normalize a pose object.
+ * Accepts direct poses `{ lon, lat, height, ... }` or envelopes `{ camera }` / `{ view }`
+ * so users can paste directly from `experiment_meta.json` or scene snapshots.
+ */
+export function normalizeCameraPose(raw) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const src =
+    raw.camera && typeof raw.camera === 'object' && !Array.isArray(raw.camera)
+      ? raw.camera
+      : raw.view && typeof raw.view === 'object' && !Array.isArray(raw.view)
+        ? raw.view
+        : raw
+
+  const lon = Number(src.lon)
+  const lat = Number(src.lat)
+  const height = Number(src.height)
+  if (!isFiniteNumber(lon) || !isFiniteNumber(lat) || !isFiniteNumber(height)) return null
+  if (lon < -180 || lon > 180 || lat < -90 || lat > 90) return null
+  if (height < MIN_HEIGHT_M || height > MAX_HEIGHT_M) return null
+
+  const rawHeading = src.heading === undefined || src.heading === null ? 0 : Number(src.heading)
+  const rawPitch = src.pitch === undefined || src.pitch === null ? -45 : Number(src.pitch)
+  const rawRoll = src.roll === undefined || src.roll === null ? 0 : Number(src.roll)
+  if (!isFiniteNumber(rawHeading) || !isFiniteNumber(rawPitch) || !isFiniteNumber(rawRoll)) return null
+  if (rawPitch < -90 || rawPitch > 90) return null
+
+  let fov = null
+  if (src.fov !== undefined && src.fov !== null && src.fov !== '') {
+    const parsedFov = Number(src.fov)
+    if (!isFiniteNumber(parsedFov) || parsedFov < MIN_FOV_DEG || parsedFov > MAX_FOV_DEG) return null
+    fov = roundTo(parsedFov, 4)
+  }
+
+  const isOrtho = src.projection === 'orthographic'
+  let orthoWidth = null
+  if (isOrtho && src.orthoWidth !== undefined && src.orthoWidth !== null) {
+    const parsedWidth = Number(src.orthoWidth)
+    if (!isFiniteNumber(parsedWidth) || parsedWidth <= 0) return null
+    orthoWidth = roundTo(parsedWidth, 3)
+  }
+
+  const pose = {
+    version: 1,
+    lon: roundTo(lon, 7),
+    lat: roundTo(lat, 7),
+    height: roundTo(height, 3),
+    heading: normalizePoseHeading(rawHeading),
+    pitch: roundTo(rawPitch, 4),
+    roll: normalizeRoll(rawRoll),
+    fov,
+    projection: isOrtho && orthoWidth !== null ? 'orthographic' : 'perspective',
+  }
+  if (orthoWidth !== null) pose.orthoWidth = orthoWidth
+  return pose
+}
+
+/** Parse a pasted JSON string into a validated camera pose. */
+export function parseCameraPoseJson(text) {
+  if (typeof text !== 'string' || text.trim() === '') {
+    return { ok: false, reason: 'empty', pose: null }
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(text.trim())
+  } catch {
+    return { ok: false, reason: 'invalid_json', pose: null }
+  }
+  const pose = normalizeCameraPose(parsed)
+  if (!pose) return { ok: false, reason: 'invalid_pose', pose: null }
+  return { ok: true, pose }
+}
+
+/** Format a validated pose as indented reproducible JSON. */
+export function serializeCameraPose(rawPose) {
+  const pose = normalizeCameraPose(rawPose)
+  if (!pose) return ''
+  return JSON.stringify(pose, null, 2)
+}
+
+/**
+ * Snap the camera instantaneously (`setView`, zero flight easing drift) to a pose.
+ * Restores heading, pitch, roll, and perspective FOV (or orthographic width).
+ */
+export function applyCameraPoseInstant(viewer, Cesium, rawPose) {
+  const pose = normalizeCameraPose(rawPose)
+  if (!pose) return { ok: false, reason: 'invalid_pose', pose: null }
+  if (!viewer?.camera || typeof viewer.camera.setView !== 'function' || typeof Cesium?.Cartesian3?.fromDegrees !== 'function') {
+    return { ok: false, reason: 'unavailable', pose: null }
+  }
+  try {
+    viewer.camera.cancelFlight?.()
+    const frustum = viewer.camera.frustum
+    if (pose.projection === 'perspective' && pose.fov !== null && frustum && 'fov' in frustum) {
+      frustum.fov = cesiumToRadians(Cesium, pose.fov)
+    } else if (pose.projection === 'orthographic' && isFiniteNumber(pose.orthoWidth) && frustum && 'width' in frustum) {
+      frustum.width = pose.orthoWidth
+    }
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(pose.lon, pose.lat, pose.height),
+      orientation: {
+        heading: cesiumToRadians(Cesium, pose.heading),
+        pitch: cesiumToRadians(Cesium, pose.pitch),
+        roll: cesiumToRadians(Cesium, pose.roll),
+      },
+    })
+    viewer.scene?.requestRender?.()
+    return { ok: true, pose }
+  } catch {
+    return { ok: false, reason: 'unavailable', pose: null }
+  }
 }

@@ -41,6 +41,7 @@ export function createCommandBridge(deps) {
   const measureAgentOverlay = deps.measureAgentOverlay
   const buildSceneReport = deps.buildSceneReport
   const getSelection = deps.getSelection
+  const setRasterFrame = deps.setRasterFrame
 
       async function runCommand(action, args = {}, session = null) {
         const Cesium = cesiumRef.current
@@ -138,7 +139,23 @@ export function createCommandBridge(deps) {
         }
         if (action === 'list') {
           const status = await collectSceneStatus()
-          return { layers: status.layers, sources: status.sources, imagery: status.imagery, terrain: status.terrain }
+          return {
+            layers: status.layers,
+            sources: status.sources,
+            imagery: status.imagery,
+            terrain: status.terrain,
+            ...(Array.isArray(status.raster_overlays) && status.raster_overlays.length > 0
+              ? { raster_overlays: status.raster_overlays }
+              : {}),
+          }
+        }
+        if (action === 'frame') {
+          if (typeof setRasterFrame !== 'function') throw new Error(t('agent.notReady'))
+          return await setRasterFrame({
+            layer: typeof args.layer === 'string' ? args.layer.trim() : '',
+            frame: args.frame,
+            time: typeof args.time === 'string' ? args.time.trim() : '',
+          })
         }
         if (action === 'load') {
           const rawPath = typeof args.path === 'string' ? args.path.trim() : ''
@@ -268,7 +285,9 @@ export function createCommandBridge(deps) {
           return pickResult(position)
         }
         if (action === 'draw') {
-          if (args.clear === true) clearAgentOverlays('all')
+          // Agent clear is scoped: it only removes what earlier earth_draw calls
+          // created. User-imported, hand-drawn and parsed overlays survive.
+          if (args.clear === true) clearAgentOverlays('draw', { origin: 'agent' })
           const outcome = args.geojson !== undefined
             ? drawAgentOverlay(Cesium, viewer, args.geojson, args.style, args.label)
             : { drawn: 0, by_type: { points: 0, lines: 0, polygons: 0 }, bbox: null }
@@ -284,7 +303,9 @@ export function createCommandBridge(deps) {
           return value
         }
         if (action === 'measure') {
-          if (args.clear === true) clearAgentOverlays('all')
+          // Same scoping as draw: only earlier Agent measurements are removed,
+          // never the user's own measuring results or annotations.
+          if (args.clear === true) clearAgentOverlays('measure', { origin: 'agent' })
           const value = measureAgentOverlay(Cesium, viewer, args)
           value.cleared = args.clear === true
           value.overlays = agentOverlayRef.current.draw.length + agentOverlayRef.current.measure.length
@@ -310,6 +331,7 @@ export function createCommandBridge(deps) {
             title: report.title,
             sections: report.sections,
             failed: report.failed,
+            ...(args.preview === true && report.format === 'html' ? { html: report.content } : {}),
           }
         }
         // v1.8 Stage 1: the Host extension service asks for the committed

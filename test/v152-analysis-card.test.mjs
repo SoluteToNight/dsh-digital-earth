@@ -36,7 +36,7 @@ test('分析卡：剖面图是 body 第一个子节点，在图层行与指标�
   // chartBlock 自身：有缩略图按钮路径，也有无指标时的普通图表路径。
   const chartBlock = cards.slice(cards.indexOf('const chartBlock ='), cards.indexOf('const rows = []'))
   assert.match(chartBlock, /className: 'profile-chart-thumb'/)
-  assert.match(chartBlock, /h\(AnalysisProfileChart, \{ points: result\.points, t \}\)/)
+  assert.match(chartBlock, /h\(AnalysisProfileChart, \{ points: result\.points, t, hoverIndex, onHover \}\)/)
   assert.match(chartBlock, /onClick: \(\) => setChartOpen\(true\)/)
 })
 
@@ -67,7 +67,7 @@ test('分析卡：高程来源与 warnings 渲染，缺失时省略', () => {
       `缺少中英 ${key}`,
     )
   }
-  assert.match(messages, /'analysis\.title\.profile': '三维剖面'/)
+  assert.match(messages, /'analysis\.title\.profile': '高程纵断面'/)
 })
 
 test('分析卡样式：图表不再被底部挤出，窄面板也够高', () => {
@@ -95,7 +95,7 @@ test('人工剖面源码：自建 MOUSE_MOVE handler、草稿虚线、销毁路�
   assert.match(profileTool, /action: 'profile'/)
   assert.match(profileTool, /from: \[from\.lon, from\.lat\]/)
   assert.match(profileTool, /to: \[to\.lon, to\.lat\]/)
-  assert.match(profileTool, /samples: 32/)
+  assert.match(profileTool, /\.\.\.\(samples \? \{ samples \} : \{\}\)/)
 })
 
 function makeHarness() {
@@ -244,7 +244,7 @@ test('人工剖面：第二次点击立即固定草稿线，分析成功后再�
   assert.equal(args.action, 'profile')
   assert.deepEqual(args.from, [0.1, 0.05])
   assert.deepEqual(args.to, [0.2, 0.1])
-  assert.equal(args.samples, 32)
+  assert.equal(args.samples, undefined)
 })
 
 test('人工剖面：分析失败也清理草稿并 toast', async () => {

@@ -49,9 +49,23 @@ test('扩展覆盖层 CSS：两条精确规则写在面板样式表内，z-index
   // 8 sits above the attribution lines (6) and below the right stack (9), the top
   // bar (10), menus (20), modal (30) and toast (40).
   const z = (selector) => {
-    const match = css.match(new RegExp(selector.replaceAll('.', '\\.').replace('*', '\\*') + '\\{[^}]*z-index:(\\d+)'))
+    const match = css.match(new RegExp(selector.replaceAll('.', '\\.').replace('*', '\\*') + '\\{[^}]*z-index:([^;}\\s]+)'))
     assert.ok(match, `缺少 ${selector} 的 z-index`)
-    return Number(match[1])
+    if (/^-?\d+$/.test(match[1])) return Number(match[1])
+    const varRef = match[1].match(/^var\((--[^)]+)\)$/)
+    if (varRef) {
+      const token = css.match(new RegExp(`${varRef[1]}:(-?\\d+)`))
+      assert.ok(token, `缺少 ${varRef[1]} 定义`)
+      return Number(token[1])
+    }
+    if (match[1] === 'auto' && selector === '.mv-right') {
+      const child = css.match(/\.mv-right>\*\{[^}]*z-index:var\((--[^)]+)\)/)
+      assert.ok(child, '缺少 .mv-right>* 的 z-index 变量')
+      const token = css.match(new RegExp(`${child[1]}:(-?\\d+)`))
+      assert.ok(token, `缺少 ${child[1]} 定义`)
+      return Number(token[1])
+    }
+    assert.fail(`${selector} 的 z-index 非数值：${match[1]}`)
   }
   assert.equal(z('.mv-ext-overlay'), 8)
   for (const below of ['.mv-attr', '.mv-credits']) assert.ok(z(below) < 8, `${below} 必须低于扩展覆盖层`)
@@ -155,7 +169,7 @@ test('接线：工具卡尾部追加扩展宿主，右栈把三属性透传给�
   assert.match(tools, /import \{ ToolsExtensionHost \} from '\.\/extension-slots\.js'/)
   assert.match(tools, /h\(ToolsExtensionHost, \{ key: 'extension', surfaceId, sessionId, docked, t \}\)/)
   assert.match(tools, /surfaceId = null,\s*sessionId = null,\s*docked = false,/)
-  assert.ok(tools.indexOf("group('view'") < tools.indexOf('h(ToolsExtensionHost,'), '扩展宿主必须在视角分组之后')
+  assert.ok(tools.indexOf('toolGroups()') < tools.indexOf('h(ToolsExtensionHost,'), '扩展宿主必须在工具分组之后')
   // Same forbidden vocabulary as test/v16-layers-tools-split.test.mjs:77 — the
   // tools card must never grow data-layer controls.
   for (const forbidden of ['Layers3D', 'LayersMap', 'LayerRow', 'onOverlayAdd', 'onSelectTerrain', 'onToggleLayer']) {
@@ -166,6 +180,9 @@ test('接线：工具卡尾部追加扩展宿主，右栈把三属性透传给�
   assert.match(stack, /surfaceId = null,/)
   assert.match(stack, /sessionId = null,/)
   assert.match(stack, /docked = false,/)
-  const call = "h(ToolsPanel, { key: 'tools', t, surfaceId, sessionId, docked, ...toolsPanel })"
-  assert.ok(stack.includes(call), '右栈必须把三属性传给工具卡，且显式属性在 spread 之前')
+  assert.match(
+    stack,
+    /h\(ToolsPanel,\s*\{\s*key:\s*'tools',\s*t,\s*surfaceId,\s*sessionId,\s*docked,\s*\.\.\.\(toolsPanel \?\? \{\}\),/,
+    '右栈必须把三属性传给工具卡，且显式属性在 spread 之前',
+  )
 })

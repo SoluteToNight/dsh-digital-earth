@@ -8,8 +8,12 @@ import React from 'react'
 import { formatDistance, formatHeight } from '../format.js'
 import { profileCsv, profileMetrics, profileSvg } from '../analysis/profile-metrics.js'
 import { SHADER_PRIMARY_PRESETS } from '../shader/presets.js'
+import { eligibleShaderLayers } from './workbench-wiring.js'
 import { ElevationLegend, elevationSliderBounds, useShaderElevation } from './shader-elevation.js'
+import { AnalysisProfileChart, ProfileChartDialog, profileChartLabels } from './profile-chart.js'
+import { downloadText } from '../scene/download.js'
 import { ResizeHandle, usePanelResize } from './resizable.js'
+import { mergeRefs, useFloatingWindow } from './floating.js'
 
 const h = React.createElement
 
@@ -18,181 +22,41 @@ const h = React.createElement
     const analysisMetric = (value, digits = 1) =>
       typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : '—'
 
-    const formatVolume = (value) =>
-      typeof value === 'number' && Number.isFinite(value) ? `${Math.round(value).toLocaleString()} m³` : '—'
-
-    const clampProfileWidth = (value) => {
-      const number = Number(value)
-      if (!Number.isFinite(number)) return 7
-      return Math.min(100, Math.max(1, Math.round(number)))
-    }
-
-    const profileChartLabels = (t) => ({
-      title: t('analysis.title.profile'),
-      distance: t('profile.axisDistance'),
-      elevation: t('profile.axisElevation'),
-      terrain: t('profile.terrain'),
-      design: t('profile.design'),
-      cut: t('profile.cut'),
-      fill: t('profile.fill'),
-      note: t('profile.note'),
-    })
-
-    /** Client-side file download for profile CSV/SVG (no Host round-trip). */
-    function downloadText(filename, text, mime) {
-      if (typeof document === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') return false
-      const blob = new Blob([text], { type: mime })
-      const url = URL.createObjectURL(blob)
-      const anchor = document.createElement('a')
-      anchor.href = url
-      anchor.download = filename
-      anchor.rel = 'noopener'
-      document.body.appendChild(anchor)
-      anchor.click()
-      anchor.remove()
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
-      return true
-    }
-
-    /** SVG distance–elevation chart; gaps in the sampled data stay visible. */
-    function AnalysisProfileChart({ points, t }) {
-      if (!Array.isArray(points) || points.length < 2) return null
-      const width = 260
-      const height = 92
-      const padX = 10
-      const padY = 12
-      const valid = points.filter(
-        (point) => point && typeof point.height_m === 'number' && Number.isFinite(point.height_m),
-      )
-      if (valid.length < 2) return null
-      const maxDistance = Math.max(...points.map((point) => Number(point.distance_m) || 0), 1)
-      const minimum = Math.min(...valid.map((point) => point.height_m))
-      const maximum = Math.max(...valid.map((point) => point.height_m))
-      const range = maximum - minimum || 1
-      const x = (distance) => padX + (width - padX * 2) * Math.min(1, Math.max(0, distance / maxDistance))
-      const y = (value) => height - padY - (height - padY * 2) * ((value - minimum) / range)
-      const segments = []
-      let current = []
-      for (const point of points) {
-        const heightValue = point ? point.height_m : null
-        if (typeof heightValue === 'number' && Number.isFinite(heightValue)) {
-          const distance = Number(point.distance_m) || 0
-          current.push(`${x(distance).toFixed(1)},${y(heightValue).toFixed(1)}`)
-        } else if (current.length > 0) {
-          segments.push(current.join(' '))
-          current = []
-        }
-      }
-      if (current.length > 0) segments.push(current.join(' '))
-      return h(
-        'svg',
-        {
-          className: 'chart',
-          viewBox: `0 0 ${width} ${height}`,
-          role: 'img',
-          'aria-label': t('analysis.chart'),
-        },
-        h('line', {
-          x1: padX,
-          y1: height - padY,
-          x2: width - padX,
-          y2: height - padY,
-          stroke: 'var(--mv-line)',
-        }),
-        ...segments.map((pointsText, index) =>
-          h('polyline', {
-            key: `segment-${index}`,
-            points: pointsText,
-            fill: 'none',
-            stroke: 'var(--mv-profile-line)',
-            strokeWidth: 3,
-            strokeLinejoin: 'round',
-            strokeLinecap: 'round',
-          }),
-        ),
-        h('text', { x: padX, y: padY - 3 }, formatHeight(maximum)),
-        h('text', { x: padX, y: height - 2 }, formatHeight(minimum)),
-        h('text', { x: width - padX, y: height - 2, textAnchor: 'end' }, formatDistance(maxDistance)),
-      )
-    }
-
-    /** Full-size profile preview; the card keeps a thumbnail that opens this. */
-    function ProfileChartDialog({ metrics, t, onClose }) {
-      const dialogRef = React.useRef(null)
-      React.useEffect(() => {
-        const previous = document.activeElement
-        dialogRef.current?.focus()
-        const onKey = (event) => {
-          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose() }
-          if (event.key === 'Tab') {
-            const buttons = [...(dialogRef.current?.querySelectorAll('button:not([disabled]),[href],input,select,textarea,[tabindex="0"]') ?? [])]
-            const first = buttons[0], last = buttons.at(-1)
-            if (!first) { event.preventDefault(); return }
-            if (event.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) { event.preventDefault(); last.focus() }
-            else if (!event.shiftKey && (document.activeElement === last || document.activeElement === dialogRef.current)) { event.preventDefault(); first.focus() }
-          }
-        }
-        document.addEventListener('keydown', onKey, true)
-        return () => { document.removeEventListener('keydown', onKey, true); if (previous?.isConnected) previous.focus() }
-      }, [])
-
-      const svg = profileSvg(metrics, profileChartLabels(t))
-      const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
-      return h(
-        'div',
-        {
-          className: 'mv-modal mv-chart-modal',
-          onPointerDown: (event) => event.target === event.currentTarget && onClose(),
-        },
-        h(
-          'div',
-          { ref: dialogRef, tabIndex: -1, className: 'mv-chart-dialog', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'mv-chart-title' },
-          h(
-            'header',
-            null,
-            h('b', { id: 'mv-chart-title' }, t('profile.chartTitle')),
-            h('button', { type: 'button', className: 'mv-icon-btn', title: t('btn.close'), 'aria-label': t('btn.close'), onClick: onClose }, '✕'),
-          ),
-          h('div', { className: 'mv-chart-body' }, h('img', { src, alt: t('profile.chartTitle') })),
-          h(
-            'div',
-            { className: 'mv-chart-actions' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'mv-cta',
-                onClick: () => downloadText(`profile-${Date.now()}.csv`, profileCsv(metrics), 'text/csv;charset=utf-8'),
-              },
-              t('profile.exportCsv'),
-            ),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'mv-cta',
-                onClick: () => downloadText(`profile-${Date.now()}.svg`, svg, 'image/svg+xml'),
-              },
-              t('profile.exportSvg'),
-            ),
-            h('span', { className: 'mv-chart-note' }, t('profile.note')),
-          ),
-        ),
-      )
-    }
-
     /** Floating result card for the single active analysis. */
-    function AnalysisCard({ state, t, onClose }) {
+    function AnalysisCard({ state, t, onClose, hoverIndex = null, onHover, onStartProfile, embedded = false, forceFloat = false, onFloatingChange }) {
       const [open, setOpen] = React.useState(true)
-      // A2 profile extras are display-side only: the Agent contract stays the same.
-      const [profileMode, setProfileMode] = React.useState('grade')
-      const [profileWidth, setProfileWidth] = React.useState(7)
       const [chartOpen, setChartOpen] = React.useState(false)
-      const resize = usePanelResize({ storageKey: 'analysis', initialHeight: null, minHeight: 180, maxHeight: 680 })
+      const resize = usePanelResize({
+        storageKey: 'analysis',
+        widthDirection: 'right',
+        initialWidth: null,
+        minWidth: 240,
+        maxWidth: 680,
+        initialHeight: null,
+        minHeight: 180,
+        maxHeight: 680,
+      })
+      const operation = state?.operation
+      const titleText = operation ? t(`analysis.title.${operation}`) : ''
+      const floating = useFloatingWindow({
+        storageKey: 'analysis',
+        title: titleText,
+        t,
+        forceFloat,
+        restoreSaved: false,
+        hasExplicitWidth: Boolean(resize.size.width),
+      })
+      React.useEffect(() => {
+        onFloatingChange?.(floating.moved)
+      }, [floating.moved, onFloatingChange])
       if (!state || !state.result) return null
       const result = state.result
-      const operation = state.operation
-      const profile = operation === 'profile' ? profileMetrics(result.points, { mode: profileMode, width_m: profileWidth }) : null
+      const cardStyle = embedded
+        ? undefined
+        : floating.moved
+          ? { ...floating.style, ...resize.style }
+          : { ...floating.style, height: resize.style?.height, maxHeight: resize.style?.maxHeight }
+      const profile = operation === 'profile' ? profileMetrics(result.points, { includeDesign: false }) : null
       const showProfile = Boolean(profile && profile.valid_count >= 2)
       // v1.5.2: the chart is the first thing in the body (the stats below used to
       // push it out of the card), the source row pins the single height source of
@@ -202,6 +66,13 @@ const h = React.createElement
       const warningCodes = (Array.isArray(result.warnings) ? result.warnings : [])
         .filter((code) => typeof code === 'string' && code.trim() !== '')
         .slice(0, 2)
+      const warningKeyByCode = {
+        surface_height_from_tiles: 'profile.warning.tilesSurface',
+        tiles_height_unavailable: 'profile.warning.tilesUnavailable',
+        terrain_height_unavailable: 'profile.warning.terrainUnavailable',
+        sample_budget_truncated: 'profile.warning.budgetTruncated',
+      }
+      const warningLabels = warningCodes.map((code) => (warningKeyByCode[code] ? t(warningKeyByCode[code]) : code))
       const chartBlock =
         operation === 'profile'
           ? showProfile
@@ -214,10 +85,10 @@ const h = React.createElement
                   'aria-label': t('profile.expandChart'),
                   onClick: () => setChartOpen(true),
                 },
-                h(AnalysisProfileChart, { points: result.points, t }),
+                h(AnalysisProfileChart, { points: result.points, t, hoverIndex, onHover }),
                 h('span', { className: 'profile-chart-hint' }, t('profile.expandChart')),
               )
-            : h(AnalysisProfileChart, { points: result.points, t })
+            : h(AnalysisProfileChart, { points: result.points, t, hoverIndex, onHover })
           : null
       const rows = []
       const row = (key, label, value) =>
@@ -225,12 +96,17 @@ const h = React.createElement
       if (operation === 'profile') {
         const stats = result.stats ?? {}
         row('length', t('analysis.length'), formatDistance(result.length_m ?? 0))
+        if (showProfile) {
+          row('surfaceLength', t('profile.surfaceLength'), formatDistance(profile.length_3d_m))
+          row('startEnd', t('profile.startEndHeight'), `${formatHeight(profile.start_height_m)} → ${formatHeight(profile.end_height_m)}`)
+          const net = profile.net_elevation_m ?? 0
+          row('netChange', t('profile.netChange'), `${net >= 0 ? '+' : ''}${formatHeight(net)}`)
+        }
         row('min', t('analysis.minHeight'), formatHeight(stats.min_height ?? 0))
         row('max', t('analysis.maxHeight'), formatHeight(stats.max_height ?? 0))
         row('relief', t('analysis.relief'), formatHeight(stats.relief_m ?? 0))
         row('gain', t('analysis.gain'), formatHeight(stats.gain_m ?? 0))
         row('loss', t('analysis.loss'), formatHeight(stats.loss_m ?? 0))
-        row('samples', t('analysis.samples'), `${result.samples ?? 0}`)
         if (showProfile) {
           row('slopeMean', t('profile.slopeMean'), `${analysisMetric(profile.slope.mean_abs_pct)}%`)
           row(
@@ -238,10 +114,14 @@ const h = React.createElement
             t('profile.slopeMax'),
             `${analysisMetric(profile.slope.max_abs_pct)}% · ${formatDistance(profile.slope.max_at_m ?? 0)}`,
           )
-          row('designGrade', t('profile.designGrade'), `${analysisMetric(profile.design_grade_pct)}%`)
-          row('cut', t('profile.cut'), formatVolume(profile.cut_volume_m3))
-          row('fill', t('profile.fill'), formatVolume(profile.fill_volume_m3))
-          row('net', t('profile.net'), formatVolume(profile.net_volume_m3))
+        }
+        row('samples', t('analysis.samples'), `${result.samples ?? 0}`)
+        if (Array.isArray(result.from) && Array.isArray(result.to) && result.from.length >= 2 && result.to.length >= 2) {
+          row(
+            'endpoints',
+            t('profile.endpoints'),
+            `${Number(result.from[0]).toFixed(4)}, ${Number(result.from[1]).toFixed(4)} → ${Number(result.to[0]).toFixed(4)}, ${Number(result.to[1]).toFixed(4)}`,
+          )
         }
       } else if (operation === 'flood') {
         row('water', t('analysis.waterHeight'), formatHeight(result.water_height ?? 0))
@@ -255,6 +135,16 @@ const h = React.createElement
           t('analysis.inundatedSamples'),
           `${result.samples_inundated ?? 0} / ${result.samples_with_data ?? 0}`,
         )
+        if (typeof result.coverage_ratio === 'number') {
+          row(
+            'coverage',
+            t('flood.coverage'),
+            `${analysisMetric(result.coverage_ratio * 100, 1)}% (${result.samples_with_data ?? 0}/${result.samples_total ?? result.samples_with_data ?? 0})`,
+          )
+        }
+        if (typeof result.unknown_km2 === 'number' && result.unknown_km2 > 0) {
+          row('unknownArea', t('flood.unknownArea'), `${analysisMetric(result.unknown_km2, 3)} km²`)
+        }
         const region = result.region ?? {}
         row(
           'region',
@@ -289,11 +179,20 @@ const h = React.createElement
       }
       return h(
         'div',
-        { className: 'mv-card mv-analysis', ref: resize.ref, style: resize.style, role: 'region', 'aria-label': t(`analysis.title.${operation}`) },
+        {
+          className: `mv-card mv-analysis ${floating.className}${embedded ? ' in-dock' : ''}`,
+          ref: mergeRefs(floating.ref, resize.ref),
+          style: cardStyle,
+          role: 'region',
+          'aria-label': t(`analysis.title.${operation}`),
+          ...floating.panelProps,
+        },
         h(
           'header',
-          null,
+          floating.headerProps,
+          floating.dragHandle,
           h('span', { className: 'title' }, t(`analysis.title.${operation}`)),
+          floating.resetButton,
           h(
             'button',
             {
@@ -312,7 +211,8 @@ const h = React.createElement
             '✕',
           ),
         ),
-        open
+        floating.liveRegion,
+        open || embedded
           ? h(
               'div',
               { className: 'body' },
@@ -329,7 +229,7 @@ const h = React.createElement
                 ? h(
                     'p',
                     { key: 'warnings', className: 'warnings', title: warningCodes.join(' · ') },
-                    `${t('analysis.warnings')}: ${warningCodes.join(' · ')}`,
+                    `${t('analysis.warnings')}: ${warningLabels.join(' · ')}`,
                   )
                 : null,
               state.layerName
@@ -344,40 +244,12 @@ const h = React.createElement
                       'div',
                       { className: 'profile-row' },
                       h(
-                        'select',
-                        {
-                          value: profileMode,
-                          'aria-label': t('profile.baseline'),
-                          onChange: (event) => setProfileMode(event.target.value),
-                        },
-                        h('option', { value: 'grade' }, t('profile.mode.grade')),
-                        h('option', { value: 'level' }, t('profile.mode.level')),
-                      ),
-                      h(
-                        'label',
-                        { className: 'profile-width' },
-                        t('profile.width'),
-                        h('input', {
-                          type: 'number',
-                          min: 1,
-                          max: 100,
-                          step: 1,
-                          value: profileWidth,
-                          'aria-label': t('profile.width'),
-                          onChange: (event) => setProfileWidth(clampProfileWidth(event.target.value)),
-                        }),
-                      ),
-                    ),
-                    h(
-                      'div',
-                      { className: 'profile-row' },
-                      h(
                         'button',
                         {
                           type: 'button',
                           className: 'mv-cta',
                           onClick: () =>
-                            downloadText(`profile-${Date.now()}.csv`, profileCsv(profile), 'text/csv;charset=utf-8'),
+                            downloadText(`elevation-profile-${Date.now()}.csv`, profileCsv(profile), 'text/csv;charset=utf-8'),
                         },
                         t('profile.exportCsv'),
                       ),
@@ -388,15 +260,27 @@ const h = React.createElement
                           className: 'mv-cta',
                           onClick: () =>
                             downloadText(
-                              `profile-${Date.now()}.svg`,
+                              `elevation-profile-${Date.now()}.svg`,
                               profileSvg(profile, profileChartLabels(t)),
                               'image/svg+xml',
                             ),
                         },
                         t('profile.exportSvg'),
                       ),
+                      typeof onStartProfile === 'function'
+                        ? h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'mv-cta primary',
+                              title: t('analysis.redrawProfileHint'),
+                              onClick: () => onStartProfile(),
+                            },
+                            t('analysis.redrawProfile'),
+                          )
+                        : null,
                     ),
-                    h('p', { className: 'profile-note' }, t('profile.note')),
+                    h('p', { className: 'profile-note' }, t('profile.hoverChartHint')),
                   )
                 : null,
               h('p', { className: 'hint' }, t('analysis.hint')),
@@ -412,7 +296,21 @@ const h = React.createElement
           value: resize.size.height,
           onPointerDown: resize.beginHeight,
           onKeyDown: resize.keyHeight,
+          min: resize.minHeight,
+          max: resize.maxHeight,
         }),
+        floating.moved
+          ? h(ResizeHandle, {
+              axis: 'corner',
+              edge: 'corner',
+              label: t('resize.size'),
+              value: resize.size.width,
+              onPointerDown: resize.beginCorner,
+              onKeyDown: resize.keyWidth,
+              min: resize.minWidth,
+              max: resize.maxWidth,
+            })
+          : null,
       )
     }
     //#endregion analysis card
@@ -440,6 +338,10 @@ const h = React.createElement
       onPreview,
       onCompare,
       onApply,
+      onApplyAll,
+      onLoadEntry,
+      onSyncEntry,
+      onResetEntry,
       onResetLayer,
       onResetAll,
     }) {
@@ -452,7 +354,16 @@ const h = React.createElement
         minHeight: 220,
         maxHeight: 760,
       })
+      const floating = useFloatingWindow({
+        storageKey: 'shader',
+        title: t('shader.title'),
+        t,
+        restoreSaved: false,
+        hasExplicitWidth: Boolean(resize.size.width),
+      })
       const visibleLayers = layers.filter((layer) => layer.visible)
+      const { eligible: eligibleLayers, skippedGaussian: skippedGaussianCount } = eligibleShaderLayers(layers)
+      const eligibleCount = eligibleLayers.length
       // form.preset is a string for one preset or an ordered array for a stack;
       // the helper keeps the rest of the card stack-agnostic.
       const selectedPresets = Array.isArray(form.preset) ? form.preset : [form.preset]
@@ -517,6 +428,18 @@ const h = React.createElement
       const runApply = () => {
         stopCompare()
         onApply()
+      }
+      const runApplyAll = () => {
+        stopCompare()
+        onApplyAll?.()
+      }
+      const runSyncEntry = (entry) => {
+        stopCompare()
+        onSyncEntry?.(entry)
+      }
+      const runResetEntry = (token) => {
+        stopCompare()
+        onResetEntry?.(token)
       }
       const runResetLayer = () => {
         stopCompare()
@@ -739,18 +662,28 @@ const h = React.createElement
 
       return h(
         'div',
-        { className: 'mv-card mv-shader', ref: resize.ref, style: resize.style, role: 'region', 'aria-label': t('shader.title') },
+        {
+          className: `mv-card mv-shader ${floating.className}`,
+          ref: mergeRefs(floating.ref, resize.ref),
+          style: { ...floating.style, ...resize.style },
+          role: 'region',
+          'aria-label': t('shader.title'),
+          ...floating.panelProps,
+        },
         h(
           'header',
-          null,
+          floating.headerProps,
+          floating.dragHandle,
           h('span', { className: 'title' }, t('shader.title')),
           h('span', { className: 'subtitle' }, targetName !== '' ? t('shader.targetChip', { name: targetName }) : t('shader.targetNone')),
+          floating.resetButton,
           h(
             'button',
             { type: 'button', className: 'mv-icon-btn', title: t('shader.close'), 'aria-label': t('shader.close'), onClick: onClose },
             '✕',
           ),
         ),
+        floating.liveRegion,
         h(
           'div',
           { className: 'body' },
@@ -795,6 +728,9 @@ const h = React.createElement
           orderList,
           selectedPresets.includes('height-false-color') ? h(ElevationLegend, { range: elevation.range, minimum: rangeMinimum, maximum: rangeMaximum, t, busy: elevation.busy, onFit: fitRange }) : null,
           selectedPresets.includes('water') ? h('p', { className: 'hint' }, t(selectedPresets.includes('water-depth') ? 'shader.waterMasked' : 'shader.waterPurpose')) : null,
+          // A5: water-depth used to share the "淹没分析" name with earth_analyze
+          // flood; state explicitly that this preset is not an analysis result.
+          selectedPresets.includes('water-depth') ? h('p', { className: 'hint depth-note' }, t('shader.waterDepthNote')) : null,
           params,
           h(
             'label',
@@ -826,6 +762,24 @@ const h = React.createElement
               comparing ? t('shader.compareOn') : t('shader.compare'),
             ),
           ),
+          onApplyAll
+            ? h(
+                'div',
+                { className: 'row' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'mv-cta',
+                    disabled: eligibleCount === 0 || elevation.busy,
+                    title: t('shaderSync.applyAllHint'),
+                    onClick: runApplyAll,
+                  },
+                  eligibleCount > 1 ? t('shaderSync.applyAllCount', { n: eligibleCount }) : t('shaderSync.applyAll'),
+                ),
+              )
+            : null,
+          skippedGaussianCount > 0 ? h('p', { className: 'hint' }, t('shaderSync.skip3dgsHint', { n: skippedGaussianCount })) : null,
           h(
             'div',
             { className: 'row' },
@@ -842,9 +796,46 @@ const h = React.createElement
                   h(
                     'div',
                     { key: entry.layer, className: 'item' },
-                    h('span', { title: entry.layer }, entry.layer),
+                    onLoadEntry
+                      ? h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'mv-shader-load',
+                            title: t('shaderSync.loadRow', { name: entry.layer }),
+                            onClick: () => onLoadEntry(entry),
+                          },
+                          h('span', null, entry.layer),
+                        )
+                      : h('span', { title: entry.layer }, entry.layer),
                     h('span', { className: 'applied-tag' }, t('shader.appliedTag')),
-                    h('em', null, presetLabel(entry.preset)),
+                    h('em', { title: presetLabel(entry.preset) }, presetLabel(entry.preset)),
+                    onSyncEntry && eligibleCount > 1
+                      ? h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'mv-icon-btn',
+                            title: t('shaderSync.syncRow'),
+                            'aria-label': t('shaderSync.syncRow'),
+                            onClick: () => runSyncEntry(entry),
+                          },
+                          '⇄',
+                        )
+                      : null,
+                    onResetEntry
+                      ? h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'mv-icon-btn',
+                            title: t('shader.resetLayer'),
+                            'aria-label': t('shader.resetLayer'),
+                            onClick: () => runResetEntry(entry.layerId ?? entry.layer),
+                          },
+                          '✕',
+                        )
+                      : null,
                   ),
                 ),
           ),
@@ -857,6 +848,8 @@ const h = React.createElement
           value: resize.size.width,
           onPointerDown: resize.beginCorner,
           onKeyDown: resize.keyWidth,
+          min: resize.minWidth,
+          max: resize.maxWidth,
         }),
       )
     }

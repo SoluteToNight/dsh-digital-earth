@@ -1,6 +1,6 @@
 {
   "name": "@cveo/dsh-digital-earth",
-  "version": "1.5.2",
+  "version": "1.6.4",
   "type": "module",
   "description": "数字地球：在三维地球上叠加 3D Tiles / 3DGS 图层，与对话同屏；Agent 可读写场景、标注、量测、空间分析与视觉特效，支持 /earth 命令、问 Agent 场景注入与 HTML/Markdown 报告导出，内置数据体检、多期场景恢复与双语界面。",
   "icon": "./icon.svg",
@@ -53,7 +53,7 @@
     "test": "node --test",
     "build:client": "node scripts/build-client.mjs",
     "precheck": "node scripts/test.mjs --guard",
-    "check": "node --check index.js && node --check client.js && npm run build:client -- --check && node scripts/check-size.mjs && node --test",
+    "check": "node --check index.js && node --check client.js && npm run build:client -- --check && node scripts/check-size.mjs && node scripts/check-i18n.mjs && node scripts/check-tokens.mjs && node scripts/check-a11y.mjs && node scripts/check-panels.mjs && node --test",
     "release:check": "node scripts/release-check.mjs",
     "prepublishOnly": "npm run check"
   },

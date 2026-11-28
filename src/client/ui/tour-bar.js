@@ -11,6 +11,8 @@
  */
 import React from 'react'
 
+import { useEscapeLayer } from './escape-stack.js'
+
 import { TOUR_DWELL_MS, TOUR_MIN_STOPS, buildTour, stepIndex, stopCaption, tourDuration } from '../scene/tour.js'
 
 // Every other UI module keeps this one-letter alias; tour-bar.js was the only
@@ -79,14 +81,10 @@ export function useTour({ t, showToast, getCurrentView, onFlyView, onFinish }) {
   }, [state])
 
   // Esc ends the tour without saving the end-of-tour screenshot.
-  React.useEffect(() => {
-    if (!state) return undefined
-    const onKey = (event) => {
-      if (event.key === 'Escape') setState(null)
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [state])
+  useEscapeLayer(() => {
+    setState(null)
+    return true
+  }, Boolean(state))
 
   const current = state ? state.stops[state.index] : null
   const element = state
@@ -97,10 +95,16 @@ export function useTour({ t, showToast, getCurrentView, onFlyView, onFinish }) {
           'div',
           { className: 'mv-tour-head' },
           h('b', null, t('tour.title')),
+          current?.name ? h('span', { className: 'mv-tour-stop-name' }, current.name) : null,
           h('span', { className: 'mv-tour-progress' }, t('tour.progress', { index: state.index + 1, total: state.stops.length })),
           h('button', { type: 'button', className: 'mv-icon-btn', title: t('tour.exit'), 'aria-label': t('tour.exit'), onClick: stop }, '✕'),
         ),
-        h('p', { className: 'mv-tour-caption' }, stopCaption(current, state.index, t)),
+        h(
+          'div',
+          { className: 'mv-tour-body' },
+          current?.thumb ? h('img', { className: 'mv-tour-thumb', src: current.thumb, alt: current.name || t('tour.title') }) : null,
+          h('p', { className: 'mv-tour-caption' }, stopCaption(current, state.index, t)),
+        ),
         h(
           'div',
           { className: 'mv-tour-actions' },

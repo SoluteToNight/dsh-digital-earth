@@ -10,25 +10,11 @@ import React from 'react'
 import { formatArea, formatDistance, formatHeight } from '../format.js'
 import { mergeDrawGeoJSON, resolveOverlayRows } from '../scene/agent-overlays.js'
 import { destinationPoint } from '../scene/screen-geodesy.js'
+import { downloadText } from '../scene/download.js'
 import { getSelectionTool, selectionRegion, selectionWaterHeight } from '../scene/selection-tools.js'
 import { SelectionQuestion } from './selection-question.js'
 
 const h = React.createElement
-
-function downloadText(filename, text, mime) {
-  if (typeof document === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') return false
-  const blob = new Blob([text], { type: mime })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  anchor.rel = 'noopener'
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-  return true
-}
 
 function summaryText(t, selection) {
   if (selection.kind === 'screen') return t('selection.surfaceUnavailable')
@@ -46,7 +32,7 @@ function summaryText(t, selection) {
   return `${t('selection.area')}: ${area}; ${t('selection.perimeter')}: ${perimeter}; ${t('selection.vertices')}: ${verts}`
 }
 
-export function SelectionTool({ t, getCesium, getViewer, showToast, runAnalysis, getTerrainActive, getOverlayRows, onRemoveOverlayRows, onActivateSelection, onAskSelection }) {
+export function SelectionTool({ t, getCesium, getViewer, showToast, runAnalysis, getTerrainActive, getOverlayRows, onRemoveOverlayRows, onActivateSelection, onAskSelection, onParseSelection }) {
   const [selection, setSelection] = React.useState(null)
   const [activeMode, setActiveMode] = React.useState(null)
   const toolRef = React.useRef(null)
@@ -235,8 +221,8 @@ export function SelectionTool({ t, getCesium, getViewer, showToast, runAnalysis,
       ),
       h(
         'button',
-        { type: 'button', className: `mv-cta${activeMode === 'lasso' ? ' primary' : ''}`, 'aria-pressed': activeMode === 'lasso', onClick: () => start('lasso') },
-        t(activeMode === 'lasso' ? 'selection.lassoActive' : 'selection.lasso'),
+        { type: 'button', className: `mv-cta${activeMode === 'polygon' ? ' primary' : ''}`, 'aria-pressed': activeMode === 'polygon', onClick: () => start('polygon') },
+        t(activeMode === 'polygon' ? 'selection.polygonActive' : 'selection.polygon'),
       ),
       h(
         'button',
@@ -255,8 +241,8 @@ export function SelectionTool({ t, getCesium, getViewer, showToast, runAnalysis,
       t(
         activeMode === 'point'
           ? 'selection.pointHint'
-          : activeMode === 'lasso'
-            ? 'selection.lassoHint'
+          : activeMode === 'polygon'
+            ? 'selection.polygonHint'
             : activeMode === 'objects'
               ? 'selection.objectsHint'
               : activeMode === 'rect'
@@ -290,6 +276,9 @@ export function SelectionTool({ t, getCesium, getViewer, showToast, runAnalysis,
               : h(
                   'div',
                   { className: 'mv-selection-actions' },
+                  typeof onParseSelection === 'function'
+                    ? h('button', { type: 'button', className: 'mv-cta', title: t('selection.parseAoiHint'), onClick: () => onParseSelection(selection) }, t('selection.parseAoi'))
+                    : null,
                   h('button', { type: 'button', className: 'mv-cta', title: t('selection.floodBounds'), onClick: () => void flood() }, t('selection.flood')),
                   h('button', { type: 'button', className: 'mv-cta', onClick: exportGeoJSON }, t('selection.export')),
                 ),

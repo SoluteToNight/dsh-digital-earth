@@ -52,7 +52,7 @@ function seedGroups(s) {
 test('列表：标注与量测各一行，带名称/要素数/量测值', () => {
   const rows = buildAgentOverlayList(seedGroups(state()))
   assert.equal(rows.length, 4)
-  assert.deepEqual(rows[0], { id: 'draw-0', kind: 'draw', index: 0, label: '风险点', detail: '1 要素' })
+  assert.deepEqual(rows[0], { id: 'draw-0', kind: 'draw', index: 0, label: '风险点', detail: '1 要素', origin: 'agent' })
   assert.deepEqual(rows[1].label, '标注 2')
   assert.equal(rows[1].detail, '2 要素')
   assert.equal(rows[2].label, '量测 1')
@@ -109,10 +109,11 @@ test('快照安全：实体只放在 WeakMap 里，命令 JSON 保持干净', ()
   const json = JSON.stringify({ draw: s.drawCommands, measure: s.measureCommands })
   assert.match(json, /风险点/)
   assert.doesNotMatch(json, /d1|m1/, '实体对象不能进入快照 JSON')
-  // 源码层面确认 ViewerSurface 使用的是 entityGroups 而不是命令内嵌实体。
+  // 源码层面确认 ViewerSurface 与 vector-renderer 使用的是 entityGroups 而不是命令内嵌实体。
   const viewer = readRepoFile('src/client/viewer/ViewerSurface.js')
+  const renderer = readRepoFile('src/client/scene/vector-renderer.js')
   assert.match(viewer, /entityGroups: new WeakMap\(\)/)
-  assert.match(viewer, /state\.entityGroups\.set\(command, state\.draw\.slice\(firstEntity\)\)/)
-  assert.match(viewer, /state\.entityGroups\.set\(command, state\.measure\.slice\(firstEntity\)\)/)
+  assert.match(renderer, /state\.entityGroups\.set\(command, state\.draw\.slice\(firstEntity\)\)/)
+  assert.match(renderer, /state\.entityGroups\.set\(command, state\.measure\.slice\(firstEntity\)\)/)
   assert.match(viewer, /agentOverlays: buildAgentOverlayList\(agentOverlayRef\.current\)/)
 })

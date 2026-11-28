@@ -6,6 +6,34 @@ export const VECTOR_COLORS = Object.freeze({
   violet: '#b5a0ff',
 })
 
+export const PARSE_CLASS_STYLES = Object.freeze({
+  building: 'warm',
+  vegetation: 'success',
+  water: 'accent',
+  road: 'violet',
+  vehicle: 'alert',
+  other: 'violet',
+})
+
+const PARSE_OUTLINE_COLORS = Object.freeze({
+  accent: '#bae6fd',
+  alert: '#fecdd3',
+  success: '#bbf7d0',
+  warm: '#fef3c7',
+  violet: '#e9d5ff',
+})
+
+/** Resolve vector style preset name + hex colours for a parsed object class. */
+export function parseClassColor(kind, explicitStyle = null) {
+  const styleKey =
+    typeof explicitStyle === 'string' && VECTOR_COLORS[explicitStyle]
+      ? explicitStyle
+      : PARSE_CLASS_STYLES[kind] ?? 'violet'
+  const hex = VECTOR_COLORS[styleKey] ?? VECTOR_COLORS.violet
+  const outlineHex = PARSE_OUTLINE_COLORS[styleKey] ?? PARSE_OUTLINE_COLORS.violet
+  return { styleKey, hex, outlineHex }
+}
+
 export const VECTOR_FONT = '500 13px "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif'
 
 export function vectorLabel(Cesium, text, extra = {}) {
@@ -58,11 +86,18 @@ export function styleVectorOptions(Cesium, options) {
     }
   }
   if (options.polygon) {
-    result.polygon = { ...options.polygon, outline: false }
-    if (options.polygon.material instanceof Cesium.Color) {
-      result.polygon.material = options.polygon.material.withAlpha(0.16)
+    const hasElevation =
+      options.polygon.perPositionHeight === true ||
+      options.polygon.extrudedHeight != null ||
+      options.polygon.height != null
+    result.polygon = {
+      ...options.polygon,
+      outline: hasElevation ? (options.polygon.outline ?? true) : false,
     }
-    if (!options.polygon.perPositionHeight) result.polygon.classificationType = Cesium.ClassificationType.BOTH
+    if (options.polygon.material instanceof Cesium.Color) {
+      result.polygon.material = options.polygon.material.withAlpha(hasElevation ? 0.34 : 0.16)
+    }
+    if (!hasElevation) result.polygon.classificationType = Cesium.ClassificationType.BOTH
   }
   if (options.rectangle && options.rectangle.material instanceof Cesium.Color) {
     result.rectangle = { ...options.rectangle, material: options.rectangle.material.withAlpha(0.24), outline: false }

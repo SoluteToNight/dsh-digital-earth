@@ -1,189 +1,202 @@
 /**
- * ui/tools-panel.js — the "工具" card: everything that ACTS on the data.
+ * ui/tools-panel.js — the toolbox: an independent LAUNCHER INDEX of tools.
  *
- * Meeting 132–140: analysis, measure, sun and view bookmarks must not sit next to
- * the layer list. This card is the tools home; the layer card only manages data.
- * It is presentational: every action is a callback owned by ViewerSurface.
+ * The active tool windows (Selection, Measure, Analysis, etc.) live outside this
+ * drawer in RightStack / ToolWorkspace, so collapsing Tools never closes or
+ * cancels Selection or any other opened workbench.
  */
 import React from 'react'
 
-import { SunTimeline } from './sun-timeline.js'
-import { ToolsBookmarks } from './tools-bookmarks.js'
-import { SelectionTool } from './selection-tool.js'
 import { ToolsExtensionHost } from './extension-slots.js'
 import { ResizeHandle, usePanelResize } from './resizable.js'
+import { mergeRefs, useFloatingWindow } from './floating.js'
+import { TOOLS_MINIMIZED_KEY, readPanelFlag, writePanelFlag } from './panel-prefs.js'
+import { TOOL_ENTRIES, toolEntry, toolGroups } from './tool-catalog.js'
+import { ToolEntryIcon } from './icons.js'
 
 const h = React.createElement
 
-const MEASURE_TOOLS = [
-  ['distance', 'tool.distance'],
-  ['area', 'tool.area'],
-  ['height', 'tool.height'],
-  ['pick', 'tool.pick'],
-]
-
 export function ToolsPanel({
   t,
-  tool,
-  analysis,
-  shaderActive,
-  onCollapse,
-  onStartTool,
-  onClearMeasure,
-  onStartProfile,
-  onClearAnalysis,
+  openWindows = [],
+  onSelectTool,
+  onOpenEffect,
   onOpenShader,
-  getCesium,
-  getViewer,
-  getLayers,
-  getCurrentView,
-  onFlyView,
-  onStartTour,
-  showToast,
-  runAnalysis,
-  getTerrainActive,
-  getOverlayRows,
-  onRemoveOverlayRows,
-  onAskAgent,
-  onAskSelection,
-  onVisionSelect,
-  onActivateSelection,
+  onCollapse,
+  embedded = false,
+  forceFloat = false,
+  onFloatingChange,
   surfaceId = null,
   sessionId = null,
   docked = false,
 }) {
-  const resize = usePanelResize({ storageKey: 'tools', initialHeight: null, minHeight: 160, maxHeight: 700 })
-  const group = (key, title, children) =>
-    h('section', { key, className: 'mv-tool-group' }, h('h3', { className: 'mv-group-title' }, title), h('div', { className: 'mv-tool-group-body' }, children))
+  const resize = usePanelResize({
+    storageKey: 'tools',
+    widthDirection: 'right',
+    initialWidth: null,
+    minWidth: 220,
+    maxWidth: 620,
+    initialHeight: null,
+    minHeight: 160,
+    maxHeight: 700,
+  })
+  const floating = useFloatingWindow({
+    storageKey: 'tools',
+    title: t('tools.title'),
+    t,
+    forceFloat,
+    restoreSaved: false,
+    hasExplicitWidth: Boolean(resize.size.width),
+  })
+  React.useEffect(() => {
+    onFloatingChange?.(floating.moved)
+  }, [floating.moved, onFloatingChange])
+  const [indexMinimizedState, setIndexMinimized] = React.useState(() => readPanelFlag(TOOLS_MINIMIZED_KEY, false))
+  const indexMinimized = embedded ? false : indexMinimizedState
+
+  const activeEntries = (Array.isArray(openWindows) ? openWindows : [])
+    .map((win) => toolEntry(typeof win === 'string' ? win : win?.id))
+    .filter(Boolean)
+  const openSet = new Set(activeEntries.map((item) => item.id))
+
+  const toggleIndexMinimized = () => {
+    setIndexMinimized((value) => {
+      const next = !value
+      writePanelFlag(TOOLS_MINIMIZED_KEY, next)
+      return next
+    })
+  }
+
+  const row = (item) => {
+    const active = openSet.has(item.id)
+    return h(
+      'button',
+      {
+        key: item.id,
+        type: 'button',
+        className: `mv-tool-entry${active ? ' on' : ''}`,
+        'aria-pressed': active,
+        title: t(item.hintKey),
+        onClick: () => {
+          if (item.id === 'effects') {
+            const openEffect = onOpenEffect ?? onOpenShader
+            if (typeof openEffect === 'function') {
+              openEffect()
+              return
+            }
+          }
+          onSelectTool?.(item.id)
+        },
+      },
+      h('span', { className: 'mv-tool-entry-icon' }, h(ToolEntryIcon, { kind: item.icon })),
+      h('span', { className: 'mv-tool-entry-name' }, t(item.labelKey)),
+      active ? h('span', { className: 'mv-tool-entry-dot', 'aria-hidden': true }) : null,
+    )
+  }
+
+  const panelStyle = embedded
+    ? undefined
+    : indexMinimized
+      ? floating.moved
+        ? floating.style
+        : { zIndex: floating.zIndex }
+      : floating.moved
+        ? { ...floating.style, ...resize.style }
+        : { ...floating.style, height: resize.style?.height, maxHeight: resize.style?.maxHeight }
 
   return h(
     'div',
-    { className: 'mv-tools mv-glass', ref: resize.ref, style: resize.style },
+    {
+      className: `mv-tools mv-glass ${floating.className}${indexMinimized ? ' minimized' : ''}${embedded ? ' in-dock' : ''}`,
+      ref: mergeRefs(floating.ref, resize.ref),
+      style: panelStyle,
+      ...floating.panelProps,
+    },
     h(
       'header',
-      null,
-      h('span', null, t('tools.title')),
+      floating.headerProps,
+      floating.dragHandle,
       h(
-        'div',
-        { className: 'mv-head-actions' },
-        h('button', { type: 'button', className: 'mv-icon-btn', title: t('tools.collapse'), 'aria-label': t('tools.collapse'), onClick: onCollapse }, '✕'),
-      ),
-    ),
-    h(
-      'div',
-      { className: 'mv-tool-list' },
-      group(
-        'measure',
-        t('tools.measure'),
-        h(
-          React.Fragment,
-          null,
-          h(
-            'div',
-            { className: 'mv-tool-grid' },
-            ...MEASURE_TOOLS.map(([mode, labelKey]) =>
+        'span',
+        { className: 'mv-tools-title' },
+        h('span', null, t('tools.title')),
+        activeEntries.length > 0 && !indexMinimized
+          ? h('span', { className: 'mv-tools-count' }, t('tools.openCount', { n: activeEntries.length }))
+          : null,
+        indexMinimized
+          ? activeEntries.map((entry) =>
               h(
                 'button',
                 {
-                  key: mode,
+                  key: entry.id,
                   type: 'button',
-                  className: `mv-cta${tool === mode ? ' primary' : ''}`,
-                  'aria-pressed': tool === mode,
-                  onClick: () => onStartTool(tool === mode ? null : mode),
+                  className: 'mv-tools-active-pill',
+                  onClick: () => onSelectTool?.(entry.id),
                 },
-                t(labelKey),
+                t(entry.labelKey),
               ),
-            ),
-          ),
-          h('button', { type: 'button', className: 'mv-cta', onClick: onClearMeasure }, t('tool.clear')),
-          h('p', { className: 'mv-none' }, t('tools.measureHint')),
-        ),
+            )
+          : null,
       ),
-      // Canvas selection is a tool, not a layer: box-select ground regions and
-      // turn them into area/perimeter/GeoJSON without typing coordinates.
-      group(
-        'select',
-        t('tools.select'),
+      h(
+        'div',
+        { className: 'mv-head-actions' },
+        floating.resetButton,
         h(
-          React.Fragment,
-          null,
-          h(SelectionTool, { t, getCesium, getViewer, showToast, runAnalysis, getTerrainActive, getOverlayRows, onRemoveOverlayRows, onActivateSelection, onAskSelection }),
-          typeof onVisionSelect === 'function' ? h('button', { type: 'button', className: 'mv-cta', title: t('vision.actionHint'), onClick: onVisionSelect }, t('vision.title')) : null,
-          // AI 圈选 entry: Ask Agent injects a fresh screenshot + scene summary; the
-          // Agent can then read_image and draw with earth_draw. No new tool.
-          typeof onAskAgent === 'function'
-            ? h(
-                'button',
-                { type: 'button', className: 'mv-cta', title: t('tools.askAgentLookHint'), onClick: onAskAgent },
-                t('tools.askAgentLook'),
-              )
-            : null,
+          'button',
+          {
+            type: 'button',
+            className: 'mv-icon-btn',
+            title: t(indexMinimized ? 'tools.indexExpand' : 'tools.indexMinimize'),
+            'aria-label': t(indexMinimized ? 'tools.indexExpand' : 'tools.indexMinimize'),
+            'aria-expanded': !indexMinimized,
+            onClick: toggleIndexMinimized,
+          },
+          indexMinimized ? '▸' : '▾',
         ),
+        h('button', { type: 'button', className: 'mv-icon-btn', title: t('tools.collapse'), 'aria-label': t('tools.collapse'), onClick: onCollapse }, '✕'),
       ),
-      group(
-        'analysis',
-        t('tools.analysis'),
-        h(
-          React.Fragment,
-          null,
-          h('button', { type: 'button', className: 'mv-cta', onClick: onStartProfile }, t('profile.draw')),
-          analysis
-            ? h(
-                'div',
-                { className: 'mv-layer' },
-                h(
-                  'span',
-                  { className: 'name' },
-                  `${
-                    typeof analysis.operation === 'string' && analysis.operation !== ''
-                      ? t(`analysis.title.${analysis.operation}`)
-                      : t('layers.analysis')
-                  }${typeof analysis.layerName === 'string' && analysis.layerName !== '' ? ` · ${analysis.layerName}` : ''}`,
-                ),
-                h('button', { type: 'button', className: 'mv-icon-btn', title: t('layers.analysisClear'), 'aria-label': t('layers.analysisClear'), onClick: onClearAnalysis }, '✕'),
-              )
-            : null,
-          h('p', { className: 'mv-none' }, t('tools.analysisHint')),
-        ),
-      ),
-      group(
-        'sun',
-        t('tools.sun'),
-        h(SunTimeline, {
-          t,
-          getCesium,
-          getViewer,
-          getLayers,
-          onBeforeEnable: onClearAnalysis,
-          active: true,
-        }),
-      ),
-      group(
-        'effects',
-        t('tools.effects'),
-        h(
-          React.Fragment,
-          null,
-          h('button', { type: 'button', className: 'mv-cta', onClick: onOpenShader }, t('btn.shaderShow')),
-          h(
-            'p',
-            { className: 'mv-none' },
-            shaderActive.length > 0 ? t('tools.effectsActive', { n: shaderActive.length }) : t('tools.effectsEmpty'),
-          ),
-        ),
-      ),
-      group('view', t('tools.view'), h(ToolsBookmarks, { t, getCurrentView, onFlyView, onStartTour })),
-      // Downstream extensions append their own groups after the built-in view
-      // bookmarks; the host renders nothing until something is registered.
-      h(ToolsExtensionHost, { key: 'extension', surfaceId, sessionId, docked, t }),
     ),
-    h(ResizeHandle, {
-      axis: 'height',
-      edge: 'bottom',
-      label: t('resize.height'),
-      value: resize.size.height,
-      onPointerDown: resize.beginHeight,
-      onKeyDown: resize.keyHeight,
-    }),
+    floating.liveRegion,
+    indexMinimized
+      ? null
+      : h(
+          'div',
+          { className: 'mv-tool-index-wrap' },
+          h(
+            'div',
+            { className: 'mv-tool-index', role: 'navigation', 'aria-label': t('tools.index') },
+            ...toolGroups().flatMap((group) => [
+              h('div', { key: `group:${group.titleKey}`, className: 'mv-tool-group-title' }, t(group.titleKey)),
+              ...group.entries.map(row),
+            ]),
+          ),
+          h(ToolsExtensionHost, { key: 'extension', surfaceId, sessionId, docked, t }),
+          h('p', { className: 'mv-tools-hint' }, t('tools.independentHint')),
+        ),
+    indexMinimized
+      ? null
+      : h(ResizeHandle, {
+          axis: 'height',
+          edge: 'bottom',
+          label: t('resize.height'),
+          value: resize.size.height,
+          onPointerDown: resize.beginHeight,
+          onKeyDown: resize.keyHeight,
+          min: resize.minHeight,
+          max: resize.maxHeight,
+        }),
+    indexMinimized || !floating.moved
+      ? null
+      : h(ResizeHandle, {
+          axis: 'corner',
+          edge: 'corner',
+          label: t('resize.size'),
+          value: resize.size.width,
+          onPointerDown: resize.beginCorner,
+          onKeyDown: resize.keyWidth,
+          min: resize.minWidth,
+          max: resize.maxWidth,
+        }),
   )
 }

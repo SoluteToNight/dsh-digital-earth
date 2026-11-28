@@ -382,14 +382,14 @@ test('点选接线：工具卡点选/天际线入口，工具栏「工具」直�
   const quick = readRepoFile('src/client/ui/toolbar-quick.js')
   assert.match(quick, /t\('btn\.tools'\)/)
   assert.doesNotMatch(quick, /MenuItem|menu\(/)
-  const tools = readRepoFile('src/client/ui/tools-panel.js')
+  const tools = readRepoFile('src/client/ui/tool-windows.js')
   assert.match(tools, /tool\.distance/)
   assert.match(tools, /t\('profile\.draw'\)/)
   const client = clientSource()
   assert.doesNotMatch(client, /menu\(\s*'measure'/)
 })
 
-test('套索：自由手绘路径抽稀+上限，松开后生成多边形选区', () => {
+test('多边形：逐点单击生成选区，样例抽稀函数仍可复用', () => {
   const dense = Array.from({ length: 40 }, (_, index) => ({ x: index * 5, y: Math.sin(index / 4) * 40 + 200 }))
   const thinned = sampleLassoPath(dense, { minSpacing: 8, maxPoints: 120 })
   assert.ok(thinned.length < dense.length, '路径必须抽稀')
@@ -402,21 +402,21 @@ test('套索：自由手绘路径抽稀+上限，松开后生成多边形选区'
   const Cesium = makeCesium()
   const viewer = makeViewer(Cesium)
   const { tool, events } = makeTool(viewer, Cesium)
-  tool.start('lasso')
-  fire(viewer, Cesium, Cesium.ScreenSpaceEventType.LEFT_DOWN, { position: { x: 100, y: 100 } })
-  for (const [x, y] of [[150, 100], [200, 150], [200, 250], [150, 300], [100, 300]]) {
-    fire(viewer, Cesium, Cesium.ScreenSpaceEventType.MOUSE_MOVE, { endPosition: { x, y } })
+  tool.start('polygon')
+  for (const [x, y] of [[100, 100], [200, 100], [200, 250], [150, 300]]) {
+    fire(viewer, Cesium, Cesium.ScreenSpaceEventType.LEFT_CLICK, { position: { x, y } })
   }
-  fire(viewer, Cesium, Cesium.ScreenSpaceEventType.LEFT_UP, { position: { x: 100, y: 300 } })
+  fire(viewer, Cesium, Cesium.ScreenSpaceEventType.MOUSE_MOVE, { endPosition: { x: 100, y: 300 } })
+  fire(viewer, Cesium, Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK, { position: { x: 100, y: 300 } })
   assert.equal(events.commits.length, 1)
   const selection = events.commits[0]
-  assert.equal(selection.kind, 'lasso')
+  assert.equal(selection.kind, 'polygon')
   assert.ok(selection.area_m2 > 0)
   assert.equal(isSelectionActive(viewer), false)
   assert.equal(viewer._controller.enableRotate, true)
   const geojson = tool.exportGeoJSON()
   assert.equal(geojson.features[0].geometry.type, 'Polygon')
-  assert.equal(geojson.features[0].properties.shape, 'lasso')
+  assert.equal(geojson.features[0].properties.shape, 'polygon')
   tool.clear()
 })
 
@@ -452,7 +452,7 @@ test('接线：识别卡「框选此点周围」→ 程序化 AOI，不冒充建
   const viewer = readRepoFile('src/client/viewer/ViewerSurface.js')
   assert.match(viewer, /onSelectArea: \(card\) =>/)
   assert.match(viewer, /selectAreaAround\?\.\(\{ lon: card\.point\.lon/)
-  assert.match(viewer, /setShowTools\(true\)/)
+  assert.match(viewer, /workspace\.openTool\('select'\)/)
   const tool = readRepoFile('src/client/ui/selection-tool.js')
   assert.match(tool, /selection\.approximate/)
   const messages = readRepoFile('src/client/messages-v18.js')
@@ -567,9 +567,9 @@ test('对象行：带实体列表与批量删除（按 kind 降序避免索引�
 })
 
 test('接线：工具卡包含选择工具，ViewerSurface 在选择时让出画布点击', () => {
-  const tools = readRepoFile('src/client/ui/tools-panel.js')
+  const tools = readRepoFile('src/client/ui/tool-windows.js')
   assert.match(tools, /import \{ SelectionTool \}/)
-  assert.match(tools, /t\('tools\.select'\)/)
+  assert.match(readRepoFile('src/client/ui/tool-catalog.js'), /'tools\.select'/)
   assert.match(tools, /h\(SelectionTool, /)
   const viewer = readRepoFile('src/client/viewer/ViewerSurface.js')
   assert.match(viewer, /isSelectionActive\(viewerRef\.current\)/)

@@ -113,7 +113,7 @@ test('人工剖面：第一次点存点，第二次点自动调用既有 profile
   assert.equal(calls[0].action, 'profile')
   assert.equal(calls[0].from.length, 2)
   assert.equal(calls[0].to.length, 2)
-  assert.equal(calls[0].samples, 32)
+  assert.equal(calls[0].samples, undefined)
 })
 
 test('人工剖面：cancel 清掉草稿并退出工具', () => {
@@ -145,11 +145,13 @@ test('人工剖面：cancel 清掉草稿并退出工具', () => {
 
 test('剖面卡：缩略图可展开大图，大图内继续导出', () => {
   const cards = readRepoFile('src/client/ui/cards.js')
+  const chart = readRepoFile('src/client/ui/profile-chart.js')
   assert.match(cards, /ProfileChartDialog/)
   assert.match(cards, /profile-chart-thumb/)
   assert.match(cards, /profile\.expandChart/)
-  assert.match(cards, /profileSvg\(metrics, profileChartLabels\(t\)\)/)
-  assert.match(cards, /onPointerDown: \(event\) => event\.target === event\.currentTarget && onClose\(\)/)
+  assert.match(chart, /export function ProfileChartDialog/)
+  assert.match(chart, /profileSvg\(metrics, profileChartLabels\(t\)\)/)
+  assert.match(chart, /onPointerDown: \(event\) => event\.target === event\.currentTarget && onClose\(\)/)
 
   const messages = readRepoFile('src/client/messages-v18.js')
   for (const key of ['profile.chartTitle', 'profile.expandChart']) {
@@ -171,7 +173,7 @@ test('两个 Tab + 指南针 + 日照/剖面接线都在源码里', () => {
   // Data tabs are separate modules; tools (profile/sun) live in the tools card.
   assert.match(readRepoFile('src/client/ui/layers-map.js'), /key: 'list-map'/)
   assert.match(readRepoFile('src/client/ui/layers-3d.js'), /key: 'list-3d'/)
-  const tools = readRepoFile('src/client/ui/tools-panel.js')
+  const tools = readRepoFile('src/client/ui/tool-windows.js')
   assert.match(tools, /t\('profile\.draw'\)/)
   assert.match(tools, /h\(SunTimeline,/)
   // IA guard: the layer card never grows tools back, the tools card never grows

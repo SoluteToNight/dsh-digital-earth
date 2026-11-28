@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { clientSource as readClientSource, hostSource } from './helpers/source.mjs'
+import { clientSource as readClientSource, hostSource, readRepoFile } from './helpers/source.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const MAX_REPORT_BODY = 16 * 1024 * 1024
@@ -380,8 +380,9 @@ test('P2 SCENE_ACTIONS 注册 report 动作与 format/title/include_capture 参�
     'pick',
     'inspect',
     'report',
+    'frame',
   ])
-  assert.equal(actions.length, 12, '契约测试按 12 个 action 对齐')
+  assert.equal(actions.length, 13, '契约测试按 13 个 action 对齐')
 
   const sceneParameters = sourceSlice(sceneSource, 'const SCENE_PARAMETERS = {', 'const SCENE_DESCRIPTION')
   assert.ok(sceneParameters.includes("enum: ['html', 'markdown'],"))
@@ -560,13 +561,22 @@ test('P2 runCommand report 分支 POST meta.reportUrl 并返回 operation:report
   assert.doesNotMatch(runReportSource, /\btoken\b/i)
 })
 
-test('P2 数据菜单 menu.report 调用 runCommand("report",{format:"html"}) 并提示成功/失败', () => {
-  const menuSource = sourceSlice(clientSource, "key: 'report',", "t('menu.report'),")
-  assert.ok(menuSource.includes("const value = await runCommand('report', { format: 'html' })"))
-  assert.ok(menuSource.includes("showToast(t('toast.reportSaved', { path: value.path }))"))
-  assert.ok(menuSource.includes("showToast(t('toast.reportFailed', { message: message(error) }))"))
-  assert.ok(menuSource.includes('setOpenMenu(null)'))
-  assert.ok(clientSource.includes("t('menu.report'),"))
+test('P2 画面与输出菜单 menu.report 调用 runCommand("report",{format:"html",preview:true}) 并在侧栏打开报告', () => {
+  // v1.6.1 B1：场景报告从数据菜单移到「画面与输出」菜单。
+  const menuSource = readRepoFile('src/client/ui/toolbar-output.js')
+  assert.ok(menuSource.includes("t('menu.report')"))
+  assert.ok(menuSource.includes('onReport'))
+  assert.ok(readRepoFile('src/client/ui/data-menu.js').includes("t('btn.openLocal')"))
+  const reportSource = sourceSlice(
+    readRepoFile('src/client/viewer/ViewerSurface.js'),
+    'async function openSceneReport',
+    'const imagerySeqRef',
+  )
+  assert.ok(reportSource.includes("const value = await runCommand('report', { format: 'html', preview: true })"))
+  assert.ok(reportSource.includes("setReportPreview({"))
+  assert.ok(reportSource.includes("showToast(t('toast.reportOpened'))"))
+  assert.ok(reportSource.includes("showToast(t('toast.reportSaved', { path: value.path }))"))
+  assert.ok(reportSource.includes("showToast(t('toast.reportFailed', { message: message(error) }))"))
 })
 
 test('P2 measureCommands 记录量测 result，供报告引用', () => {

@@ -6,14 +6,17 @@
  */
 import React from 'react'
 import { createAnalysisEngine } from '../analysis/engine.js'
-import { buildAgentOverlayList, clearAgentOverlays as clearAgentOverlaysInState, manualMeasurementRow, overlayRowsWithEntities, removeAgentOverlay, removeAgentOverlayRows } from '../scene/agent-overlays.js'
-import { ACCESS_TIMEOUT_MS, imageryProvider, loadCesium, loadCesiumStyle, loadMeta, loadSources, persistSources, scanLocalDirectory, terrainProvider } from '../api.js'
+import { buildAgentOverlayDetails, buildAgentOverlayExtrusions, buildAgentOverlayList, clearAgentOverlays as clearAgentOverlaysInState, flyToAgentOverlay, flyToBbox, flyToOverlayFeature, manualMeasurementRow, overlayOriginOf, overlayRowsWithEntities, overlayStats, removeAgentOverlay, removeAgentOverlayRows } from '../scene/agent-overlays.js'
+import { ACCESS_TIMEOUT_MS, imageryProvider, loadCesium, loadCesiumStyle, loadMeta, loadSources, persistSources, prefetchTerrainProvider, scanLocalDirectory, terrainProvider } from '../api.js'
 import { sampleCursor } from '../cursor.js'
 import { arrayBufferToBase64, b64url, clone, escapeHtml, formatArea, formatDistance, formatHeight, formatValue, geodesicLength, message, planarArea, redactUrl } from '../format.js'
 import { isChinese, t, useTranslation } from '../i18n.js'
+import { folderName } from '../preferences.js'
 import { service } from '../runtime.js'
 import { normalizeSceneSnapshot, readSceneSnapshot, writeSceneSnapshot } from '../scene-store.js'
 import { createOverlayLayers } from '../scene/overlay-layers.js'
+import { createRasterFrameController } from '../scene/raster-frame-controller.js'
+import { resolveFrameSource, temporalSignature } from '../scene/raster-time.js'
 import { createLayerKindProbe } from '../scene/layer-kind.js'
 import { flyToBookmark } from '../scene/bookmarks.js'
 import { flyToCartographic, frameAllLayers, frameLoadedTileset } from '../scene/frame.js'
@@ -24,6 +27,7 @@ import { createAskAgent } from '../scene/ask-agent.js'
 import { createCaptureService } from '../scene/capture.js'
 import { createCaptureHud } from '../scene/capture-hud.js'
 import { createPointerTools } from '../scene/pointer-tools.js'
+import { createMeasurePreview } from '../scene/measure-preview.js'
 import { pickSurfaceAt } from '../scene/pick-surface.js'
 import { createProfileTool } from '../scene/profile-tool.js'
 import { createVectorInteraction } from '../scene/vector-interaction.js'
@@ -37,42 +41,70 @@ import { announceViewerReady, onViewerReady } from '../scene/surface-extension.j
 import { createSceneReport } from '../scene/report.js'
 import { createSceneStatus } from '../scene/status.js'
 import { createHostSceneStore } from '../scene/host-scene-store.js'
+import { applyInitialSceneToViewer, initialSceneCoordinator, normalizeInitialScene } from '../scene/initial-scene.js'
 import { applyQuality, normalizeQuality, qualityProfile } from '../scene/quality.js'
+import { buildTilesetLoadOptions } from '../scene/tileset-diagnostics.js'
+import { collectLayerStats, layerRuntime, sourceOfLayer } from '../scene/layer-telemetry.js'
 import { createShaderEngine } from '../scene/shader-engine.js'
 import { useEnvironmentDark } from '../theme.js'
 import { ShaderWorkbench } from '../ui/cards.js'
 import { CSS } from '../ui/css.js'
 import { revealPanel } from '../ui/reveal-panel.js'
-import { HealthDialog, PathAccessDialog, SourcesDialog } from '../ui/dialogs.js'
+import { HealthDialog, PathAccessDialog, ScanDialog, SourcesDialog } from '../ui/dialogs.js'
 import { UrlBar } from '../ui/url-bar.js'
 import { Compass } from '../ui/compass.js'
 import { StatusHud } from '../ui/hud.js'
-import { AskAgentIcon, FullscreenIcon, HudIcon, ResetIcon, ScreenshotIcon, ShaderIcon, ViewerIcon } from '../ui/icons.js'
+import { ViewerIcon } from '../ui/icons.js'
 import { ToolbarQuick } from '../ui/toolbar-quick.js'
-import { ToolbarMenus } from '../ui/toolbar-menus.js'
 import { CanvasOverlayHost } from '../ui/extension-slots.js'
+import { ToolbarSettings } from '../ui/toolbar-settings.js'
+import { outputMenuItems } from '../ui/toolbar-output.js'
 import { RightStack } from '../ui/right-stack.js'
+import { useEscapeLayer } from '../ui/escape-stack.js'
+import { useToolWorkspace } from '../ui/tool-workspace.js'
 import { LoadingGlobe } from '../ui/loading-globe.js'
 import { SelectionOverlay } from '../ui/selection-overlay.js'
 import { VectorCard } from '../ui/vector-card.js'
 import { useTour } from '../ui/tour-bar.js'
+import { useSwipe } from '../ui/swipe-bar.js'
 import { useSceneDetails } from '../ui/scene-details.js'
 import { useWorkbenchWiring } from '../ui/use-workbench.js'
+import { createLocalDirectoryWiring, formatScanFailure } from '../ui/workbench-wiring.js'
 import { MenuItem } from '../ui/menu-item.js'
-import { RecentDirsMenuItems, useRecentDirectories } from '../ui/recent-dirs-menu.js'
+import { dataMenuItems } from '../ui/data-menu.js'
+import { useConfirm } from '../ui/confirm-dialog.js'
+import { readRecentUrls, recentUrlLabel, recordRecentTilesetUrl, rememberRecentUrl, writeRecentUrls } from '../ui/recent-urls.js'
 import { hasVectorFile, isVectorDrag, readVectorFiles } from '../scene/vector-file.js'
 import { vectorErrorText } from '../scene/vector-errors.js'
 import { runVectorImport } from '../scene/vector-import-transaction.js'
+import { createVectorRenderer } from '../scene/vector-renderer.js'
+import { createAnnotationActions } from '../scene/annotation-actions.js'
+import { createAnnotationTool } from '../scene/annotation-tool.js'
+import { createAnnotationEditor } from '../scene/annotation-editor.js'
+import { createVectorExport } from '../scene/vector-export-service.js'
+import { createNetwork } from '../scene/network.js'
+import { createProfileEdit } from '../scene/profile-edit.js'
 const h = React.createElement
+
+// Canvas tool mode → the tool window that owns it. Used to end a tool when its
+// window closes (audit A7). Modes not listed here (identify) stay active.
+const TOOL_WINDOW_OF_MODE = {
+  distance: 'measure',
+  area: 'measure',
+  height: 'measure',
+  profile: 'analysis',
+  annotate: 'annotation',
+}
 
     /**
      * The globe surface itself. It is mounted twice: once as the immersive
      * `main` panel (no session) and once inside the session-scoped right
      * sidebar tab, where `sessionId` enables the Agent bridge.
      */
-    function ViewerSurface({ t: injectedT, sessionId = null, docked = false }) {
+    function ViewerSurface({ t: injectedT, sessionId = null, docked = false, initialScene = null }) {
       const fallbackT = useTranslation()
       const t = typeof injectedT === 'function' ? injectedT : fallbackT
+      const net = createNetwork({ t })
       const environmentDark = useEnvironmentDark()
       const rootRef = React.useRef(null)
       const globeRef = React.useRef(null)
@@ -85,6 +117,7 @@ const h = React.createElement
       const toolRef = React.useRef('identify')
       const profileToolRef = React.useRef(null)
       const measureRef = React.useRef({ points: [], entities: [] })
+      const measurePreviewRef = React.useRef(null)
       const vectorRef = React.useRef(null)
       const handlerRef = React.useRef(null)
       const imageryRef = React.useRef(null)
@@ -116,6 +149,10 @@ const h = React.createElement
       const healthSeqRef = React.useRef(0)
       const sessionRef = React.useRef(sessionId)
       sessionRef.current = sessionId
+      const initialScenePropRef = React.useRef(initialScene)
+      initialScenePropRef.current = initialScene
+      const baseCatalogRef = React.useRef(null)
+      const appliedInitSigRef = React.useRef('')
 
       const [phase, setPhase] = React.useState('loading')
       const [error, setError] = React.useState('')
@@ -124,10 +161,10 @@ const h = React.createElement
       const [defaults, setDefaults] = React.useState(null)
       const [tool, setTool] = React.useState('identify')
       const [fps, setFps] = React.useState(null)
+      const fpsRef = React.useRef(null)
       // True while the panel root is the document's fullscreen element.
       const [fullscreen, setFullscreen] = React.useState(false)
       const [stats, setStats] = React.useState(null)
-      const [pickInfo, setPickInfo] = React.useState(null)
       const [measureInfo, setMeasureInfo] = React.useState(null)
       const [vectorSelection, setVectorSelection] = React.useState(null)
       const [scan, setScan] = React.useState(null)
@@ -140,11 +177,34 @@ const h = React.createElement
       const [busy, setBusy] = React.useState('')
       const [toast, setToast] = React.useState('')
       const [openMenu, setOpenMenu] = React.useState(null)
+      const [recentDirs, setRecentDirs] = React.useState([])
+      const [recentUrls, setRecentUrls] = React.useState(() => readRecentUrls())
+      const recentUrlsRef = React.useRef(recentUrls)
       const [accessRequest, setAccessRequest] = React.useState(null)
       const [accessBusy, setAccessBusy] = React.useState(false)
       const [analysis, setAnalysis] = React.useState(null)
+      const [profileHover, setProfileHover] = React.useState(null)
       const [shaderOpen, setShaderOpen] = React.useState(false)
       const [showTools, setShowTools] = React.useState(true)
+      const [activePanelTab, setActivePanelTab] = React.useState('layers')
+      const [reportPreview, setReportPreview] = React.useState(null)
+      // v1.6.2 Batch D: 图层/工具 toolbar entries focus a dock tab instead of
+      // toggling an independently stacked card. The dock decides whether this
+      // request activates a tab or closes the already-active panel.
+      const [dockRequest, setDockRequest] = React.useState(null)
+      const requestDock = (kind) => setDockRequest((prev) => ({ kind, seq: (prev?.seq ?? 0) + 1 }))
+      const [toolRequest, setToolRequest] = React.useState(null)
+      const workspace = useToolWorkspace(toolRequest)
+      // A7: closing a tool window must end the canvas tool it owns. Without this
+      // the profile/annotation tool kept intercepting clicks with only Esc as an
+      // escape hatch (and the measure strip looked like the tool was gone).
+      React.useEffect(() => {
+        const owner = TOOL_WINDOW_OF_MODE[tool]
+        if (!owner) return
+        if (workspace.windows.some((item) => item.id === owner)) return
+        setToolMode(null)
+      }, [tool, workspace.windows])
+      const [, setOverlayRev] = React.useState(0)
       const [shaderActive, setShaderActive] = React.useState([])
       const [shaderForm, setShaderForm] = React.useState({
         layerId: '',
@@ -165,10 +225,15 @@ const h = React.createElement
       // of toasting on every automatic restore attempt.
       const [terrainError, setTerrainError] = React.useState('')
       const [imageryBusy, setImageryBusy] = React.useState(false)
+      const [rasterFrames, setRasterFrames] = React.useState({})
+      const rasterFramesRef = React.useRef({})
       const [meta, setMeta] = React.useState(null)
       const [bridgeOn, setBridgeOn] = React.useState(false)
       const [bridgeReload, setBridgeReload] = React.useState(false)
       const [bridgeEpoch, setBridgeEpoch] = React.useState(0)
+      // Destructive panel actions ask through this promise-based dialog: focus
+      // trap, safe default and an explicit scope line (P0 audit A1/A4).
+      const { confirm, dialog: confirmDialog } = useConfirm()
 
       const themeMode = sources?.settings?.theme ?? 'auto'
       const resolvedDark = themeMode === 'auto' ? environmentDark : themeMode === 'dark'
@@ -239,7 +304,8 @@ const h = React.createElement
         })
 
       const syncLayers = () => {
-        setLayers(layersRef.current.map((layer) => ({ id: layer.id, name: layer.name, visible: layer.visible, georefIssue: layer.georefIssue })))
+        // `kind` lets the row disable swipe for 3DGS; the tileset stays in layersRef.
+        setLayers(layersRef.current.map((layer) => ({ id: layer.id, name: layer.name, visible: layer.visible, kind: layer.kind, georefIssue: layer.georefIssue })))
         markSceneDirty()
       }
 
@@ -392,20 +458,19 @@ const h = React.createElement
         const viewer = viewerRef.current
         if (!Cesium || !viewer) throw new Error(t('agent.notReady'))
         const label = name || decodeURIComponent(url.split('/').filter(Boolean).slice(-2).join('/'))
-        // The tier decides the photogrammetry LOD; both the direct and the proxy
-        // path must use the same option, otherwise a proxied load silently
-        // reverts to Cesium's default 16 and looks heavier than the direct one.
-        const tilesetOptions = {
+        // The tier decides the photogrammetry LOD; both direct & proxy use it
+        // (`enableDebugWireframe` is added in tileset-diagnostics for wireframe mode).
+        const tilesetOptions = buildTilesetLoadOptions({
           maximumScreenSpaceError: qualityProfile(sourcesRef.current?.settings?.quality).tilesetMaximumScreenSpaceError,
-        }
+        })
         setBusy(t('toast.loadingData'))
         try {
           let tileset
           try {
-            tileset = await withNetworkTimeout(Cesium.Cesium3DTileset.fromUrl(url, tilesetOptions), 15000)
+            tileset = await net.withNetworkTimeout(Cesium.Cesium3DTileset.fromUrl(url, tilesetOptions), 15000)
           } catch (directError) {
             if (!/^https?:/i.test(url)) throw directError
-            tileset = await withNetworkTimeout(Cesium.Cesium3DTileset.fromUrl(proxyUrlFor(url), tilesetOptions), 15000)
+            tileset = await net.withNetworkTimeout(Cesium.Cesium3DTileset.fromUrl(proxyUrlFor(url), tilesetOptions), 15000)
             showToast(t('toast.proxyFallback'))
           }
           viewer.scene.primitives.add(tileset)
@@ -423,12 +488,19 @@ const h = React.createElement
             georefIssue,
           }
           layersRef.current.push(layer)
+          const previousUrls = recentUrlsRef.current
+          const nextUrls = recordRecentTilesetUrl(previousUrls, source, { restored: options.fly === false })
+          if (nextUrls !== previousUrls) {
+            recentUrlsRef.current = nextUrls
+            setRecentUrls(nextUrls)
+          }
           syncLayers()
           setScan(null)
           // Classify the content in the background (shader rejection, layer badge,
           // analysis errors). The load already succeeded: a failed inspection must
-          // never fail or delay the load itself.
-          void hydrateLayerKind(layer)
+          // never fail or delay the load itself. The classification lands after the
+          // row is rendered, so refresh the projection once it is known.
+          void hydrateLayerKind(layer).then(() => syncLayers())
           layer.framing = options.fly === false ? 'preserved' : 'unreferenced'
           if (georefIssue !== null) {
             if (options.fly !== false) showToast(t('toast.notGeoreferenced'))
@@ -441,126 +513,109 @@ const h = React.createElement
         }
       }
 
-      /** Join a folder and a relative tileset path for the Host allowlist check. */
-      function joinLocalPath(dir, rel) {
-        return `${String(dir).replace(/[\\/]+$/, '')}/${String(rel).replace(/\\/g, '/')}`
-      }
-
       async function addTileset(url, name, source = null) {
         try {
           await loadTileset(url, name, source)
+          return true
         } catch (error) {
           showToast(t('toast.loadFailed', { message: message(error) }))
+          return false
         }
       }
 
-      const { recentDirs, refreshRecentDirs, openRecentDirectory } = useRecentDirectories({
-        openMenu, directoriesUrl: meta?.directoriesUrl, metaRef, t, showToast, setOpenMenu, setBusy, setScan,
+      const { refreshRecentDirs, openRecentDirectory, pickLocal, pickLocalTiles } = createLocalDirectoryWiring({
+        metaRef,
+        getWorkspace: () => service('uiWorkspace'),
+        scanLocalDirectory,
+        addTileset,
+        joinLocalPath: net.joinLocalPath,
+        b64url,
+        folderName,
+        setRecentDirs,
+        setScan,
+        setBusy,
+        setOpenMenu,
+        showToast,
+        t,
       })
 
-      async function pickLocal() {
-        setOpenMenu(null)
-        const workspace = service('uiWorkspace')
-        if (!workspace) {
-          showToast(t('toast.dialogUnavailable'))
-          return
-        }
-        setBusy(t('toast.busyDirectory'))
+      /** Data-menu entry: reload an address from the recent online-address list. */
+      function openRecentUrl(url) {
+        void addTileset(url, recentUrlLabel(url), { kind: 'remote', url })
+      }
+
+      /** Data-menu entry: the same scene report the toolbar menu used to inline. */
+      async function openSceneReport() {
         try {
-          const dir = await workspace.pickDirectory()
-          if (!dir) return
-          const meta = metaRef.current
-          const response = await fetch(
-            `${meta.scanUrl}?token=${encodeURIComponent(meta.token)}&dir=${encodeURIComponent(dir)}`,
-            { credentials: 'same-origin', headers: { 'x-dsh-panel': '1' } },
-          )
-          if (!response.ok) throw new Error(`HTTP ${response.status}`)
-          const data = await response.json()
-          // `/scan` records the folder on the Host, so the recent list is stale now.
-          refreshRecentDirs()
-          if (!data.items || data.items.length === 0) {
-            showToast(t('toast.scanEmpty'))
+          const value = await runCommand('report', { format: 'html', preview: true })
+          if (typeof value.html === 'string' && value.html !== '') {
+            setReportPreview({ key: Date.now(), html: value.html, title: value.title ?? '', path: value.path ?? '' })
+            setActivePanelTab('result')
+            showToast(t('toast.reportOpened'))
             return
           }
-          setScan({ dir, items: data.items })
+          showToast(t('toast.reportSaved', { path: value.path }))
         } catch (error) {
-          showToast(t('toast.scanFailed', { message: message(error) }))
-        } finally {
-          setBusy('')
+          showToast(t('toast.reportFailed', { message: message(error) }))
         }
       }
 
-      /**
-       * Pick a local tile pyramid folder and turn it into a `/tiles` template.
-       * Opening the folder through /scan is what whitelists it on the host, so a
-       * local XYZ pyramid needs no extra permission plumbing.
-       */
-      async function pickLocalTiles() {
-        const workspace = service('uiWorkspace')
-        if (!workspace) {
-          showToast(t('toast.dialogUnavailable'))
-          return null
-        }
-        try {
-          const dir = await workspace.pickDirectory()
-          if (!dir) return null
-          const meta = metaRef.current
-          const response = await fetch(
-            `${meta.scanUrl}?token=${encodeURIComponent(meta.token)}&dir=${encodeURIComponent(dir)}`,
-            { credentials: 'same-origin', headers: { 'x-dsh-panel': '1' } },
-          )
-          if (!response.ok) throw new Error(`HTTP ${response.status}`)
-          const folder = dir.replace(/\\/g, '/').replace(/\/+$/, '')
-          return `${meta.tilesBase}${encodeURIComponent(b64url(folder))}/{z}/{x}/{y}.png`
-        } catch (error) {
-          showToast(t('toast.scanFailed', { message: message(error) }))
-          return null
-        }
-      }
+      const imagerySeqRef = React.useRef(0)
+      const terrainSeqRef = React.useRef(0)
+      const imageryErrorUnsubRef = React.useRef(null)
 
-      /**
-       * Provider/service requests (terrain metadata, imagery capabilities, tileset
-       * JSON) can hang on a bad network or a stale host route. Every network step
-       * that gates the UI is raced against this timeout so the panel can fall back
-       * instead of leaving the loading overlay up forever.
-       */
-      const NETWORK_TIMEOUT_MS = 8000
-      function withNetworkTimeout(promise, ms = NETWORK_TIMEOUT_MS) {
-        return Promise.race([
-          promise,
-          new Promise((_, reject) =>
-            setTimeout(() => reject(new Error(t('toast.requestTimeout', { seconds: Math.round(ms / 1000) }))), ms),
-          ),
-        ])
-      }
-
-      async function applyImagery(id, notify) {
+      async function applyImagery(id, notify, frameIndex) {
         const Cesium = cesiumRef.current
         const viewer = viewerRef.current
         if (!Cesium || !viewer) return { ok: false, error: t('agent.notReady') }
         const config = sourcesRef.current
-        const source = config?.imagery.find((item) => item.id === id) ?? null
+        const rawSource = config?.imagery.find((item) => item.id === id) ?? null
+        const activeFrame = frameIndex !== undefined ? frameIndex : (rasterFramesRef.current[id] ?? 0)
+        const source = rawSource ? resolveFrameSource(rawSource, activeFrame) : null
+        const seq = (imagerySeqRef.current += 1)
         setImageryBusy(true)
         try {
+          const provider = source ? await net.withNetworkTimeout(imageryProvider(Cesium, source)) : null
+          if (seq !== imagerySeqRef.current) return { ok: false, stale: true }
+          try {
+            imageryErrorUnsubRef.current?.()
+          } catch {
+            /* previous provider may already be disposed */
+          }
+          imageryErrorUnsubRef.current = null
           if (imageryRef.current) {
             viewer.scene.imageryLayers.remove(imageryRef.current, true)
             imageryRef.current = null
           }
-          if (source) {
-            const provider = await withNetworkTimeout(imageryProvider(Cesium, source))
+          if (source && provider) {
             // Index 0: the basemap is always the BOTTOM imagery layer, so switching
             // it never covers the L3 raster overlays stacked above it.
             imageryRef.current = viewer.scene.imageryLayers.addImageryProvider(provider, 0)
+            let tileFailures = 0
+            let tileWarned = false
+            const removeError = typeof provider.errorEvent?.addEventListener === 'function'
+              ? provider.errorEvent.addEventListener(() => {
+                  if (seq !== imagerySeqRef.current) return
+                  tileFailures += 1
+                  if (tileFailures >= 3 && !tileWarned) {
+                    tileWarned = true
+                    showToast(t('toast.basemapTilesWarn', { name: source.name }))
+                  }
+                })
+              : null
+            if (typeof removeError === 'function') imageryErrorUnsubRef.current = removeError
             if (notify) showToast(t('toast.basemap', { name: source.name }))
           } else if (notify) {
             showToast(t('toast.basemapNone'))
           }
+          viewer.scene.requestRender?.()
           return { ok: true, source }
         } catch (error) {
+          if (seq !== imagerySeqRef.current) return { ok: false, stale: true }
           showToast(t('toast.basemapFailed', { message: message(error) }))
           return { ok: false, error: message(error) }
         } finally {
-          setImageryBusy(false)
+          if (seq === imagerySeqRef.current) setImageryBusy(false)
         }
       }
 
@@ -570,11 +625,14 @@ const h = React.createElement
         if (!Cesium || !viewer) return { ok: false, error: t('agent.notReady') }
         const config = sourcesRef.current
         const source = config?.terrain.find((item) => item.id === id) ?? null
+        const seq = (terrainSeqRef.current += 1)
         setTerrainBusy(true)
         if (notify) setBusy(t('toast.terrainLoading'))
         try {
           if (source) {
-            viewer.terrainProvider = await withNetworkTimeout(terrainProvider(Cesium, source))
+            const nextProvider = await net.withNetworkTimeout(terrainProvider(Cesium, source))
+            if (seq !== terrainSeqRef.current) return { ok: false, stale: true }
+            viewer.terrainProvider = nextProvider
             setTerrainError('')
             showToast(t('toast.terrainOn', { name: source.name }))
           } else {
@@ -587,6 +645,7 @@ const h = React.createElement
           applyGlobeDepthTest()
           return { ok: true, source }
         } catch (error) {
+          if (seq !== terrainSeqRef.current) return { ok: false, stale: true }
           viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider()
           const text = message(error)
           // A blocked terrain host makes every automatic restore fail. Keep the
@@ -598,8 +657,10 @@ const h = React.createElement
           if (notify) showToast(t(network ? 'toast.terrainNetwork' : 'toast.terrainFailed', { message: text }))
           return { ok: false, error: text }
         } finally {
-          setTerrainBusy(false)
-          if (notify) setBusy('')
+          if (seq === terrainSeqRef.current) {
+            setTerrainBusy(false)
+            if (notify) setBusy('')
+          }
         }
       }
 
@@ -673,6 +734,13 @@ const h = React.createElement
         void run()
       }
 
+      const sameSourceSpec = (a, b) =>
+        a?.type === b?.type &&
+        a?.url === b?.url &&
+        (a?.layers ?? '') === (b?.layers ?? '') &&
+        (a?.tilingScheme ?? '') === (b?.tilingScheme ?? '') &&
+        temporalSignature(a) === temporalSignature(b)
+
       const saveSources = (draft) => {
         const current = sourcesRef.current
         const meta = metaRef.current
@@ -680,8 +748,13 @@ const h = React.createElement
         const next = { ...draft }
         commitSources(next, true)
         setSettingsOpen(false)
-        if (current?.settings?.imagery !== next.settings.imagery) applyImagery(next.settings.imagery, false)
-        if (current?.settings?.terrain !== next.settings.terrain) applyTerrain(next.settings.terrain, false)
+        const findById = (list, id) => list?.find((item) => item.id === id)
+        if (current?.settings?.imagery !== next.settings.imagery || !sameSourceSpec(findById(current?.imagery, current?.settings?.imagery), findById(next.imagery, next.settings?.imagery))) {
+          applyImagery(next.settings.imagery, false)
+        }
+        if (current?.settings?.terrain !== next.settings.terrain || !sameSourceSpec(findById(current?.terrain, current?.settings?.terrain), findById(next.terrain, next.settings?.terrain))) {
+          applyTerrain(next.settings.terrain, false)
+        }
         if (normalizeQuality(current?.settings?.quality) !== normalizeQuality(next.settings.quality)) {
           applyQuality(
             viewerRef.current,
@@ -702,13 +775,15 @@ const h = React.createElement
         toolRef.current = next
         setTool(next)
         if (next !== 'profile') profileToolRef.current?.clear()
+        if (next !== 'distance' && next !== 'area' && next !== 'height') measurePreviewRef.current?.clear()
         vectorRef.current?.clearSelection()
-        if (next !== 'identify' || measureRef.current.points.length < (measureRef.current.mode === 'area' ? 3 : 2)) clearMeasure()
-        if (next) setPickInfo(null)
+        if (next !== 'identify' || measureRef.current.points.length < (measureRef.current.mode === 'area' ? 3 : 2)) clearMeasure({ keepProfile: next === 'profile' })
         setOpenMenu(null)
       }
 
-      function clearMeasure() {
+      function clearMeasure({ keepProfile = false } = {}) {
+        measurePreviewRef.current?.clear()
+        if (!keepProfile) profileToolRef.current?.clear()
         const viewer = viewerRef.current
         const state = measureRef.current
         if (viewer) {
@@ -717,6 +792,19 @@ const h = React.createElement
         state.entities = []
         state.points = []
         setMeasureInfo(null)
+        viewer?.scene?.requestRender?.()
+      }
+
+      /** Explicit "清除量测结果" action: clear manual, preview, profile, and Agent measurements. */
+      function clearAllMeasurements() {
+        clearMeasure()
+        if (analysisRef.current?.result?.action === 'profile') clearAnalysis()
+        if (agentOverlayRef.current.measure.length > 0) clearAgentOverlays('measure')
+        if (['distance', 'area', 'height', 'profile'].includes(toolRef.current)) {
+          toolRef.current = 'identify'
+          setTool('identify')
+        }
+        viewerRef.current?.scene?.requestRender?.()
       }
 
       function redrawMeasure(mode) {
@@ -796,6 +884,7 @@ const h = React.createElement
         }
         descriptor.summary = state.entities.map((entity) => entity.label?.text?.getValue?.()).filter(Boolean).join(' · ')
         vectorRef.current.refresh(descriptor)
+        if (toolRef.current === mode) measurePreviewRef.current?.sync(mode)
       }
 
       //#region Agent overlays (annotations + measurements) ---------------------
@@ -818,15 +907,19 @@ const h = React.createElement
       const syncAgentOverlayCount = () => {
         const state = agentOverlayRef.current
         setAgentOverlayCount(state.draw.length + state.measure.length)
+        setOverlayRev((n) => (n + 1) & 0x7fffffff)
       }
 
       // Local vector import (file picker or drop on the globe): draw through the
       // same overlay renderer as earth_draw, then refresh counts/snapshot state.
+      // The 'import' origin keeps these features out of every Agent clear sweep.
       const importVectorData = (parsed, name) => {
         try {
-          runVectorImport(agentOverlayRef.current, viewerRef.current, () => drawAgentOverlay(cesiumRef.current, viewerRef.current, parsed.geojson, 'accent', `GeoJSON: ${name}`))
+          runVectorImport(agentOverlayRef.current, viewerRef.current, () => drawAgentOverlay(cesiumRef.current, viewerRef.current, parsed.geojson, 'accent', `GeoJSON: ${name}`, 'import'))
           syncAgentOverlayCount()
           markSceneDirty()
+          saveSceneSnapshot(true)
+          if (parsed?.bbox) flyToBbox(viewerRef.current, cesiumRef.current, parsed.bbox)
           showToast([t('layers.imported', { name, n: parsed.featureCount }), ...(parsed.warnings ?? []).map((key) => t(key))].join(' · '))
         } catch (error) {
           showToast(t('layers.importFailed', { message: vectorErrorText(error, t) }))
@@ -834,356 +927,84 @@ const h = React.createElement
       }
 
       // Clear/remove helpers live in src/client/scene/agent-overlays.js.
-      const clearAgentOverlays = (kind = 'all') => {
-        clearAgentOverlaysInState(agentOverlayRef.current, viewerRef.current, kind)
+      // `options.origin` scopes a sweep to Agent/user/import data; the panel's own
+      // destructive entries pass an explicit origin so an Agent request can never
+      // wipe what the user imported or drew.
+      const clearAgentOverlays = (kind = 'all', options = {}) => {
+        const outcome = clearAgentOverlaysInState(agentOverlayRef.current, viewerRef.current, kind, options)
         syncAgentOverlayCount()
         markSceneDirty()
+        saveSceneSnapshot(true)
+        return outcome
       }
 
-      const AGENT_OVERLAY_COLORS = VECTOR_COLORS
-
-      const agentOverlayColor = (Cesium, style) => {
-        const css = AGENT_OVERLAY_COLORS[style] ?? AGENT_OVERLAY_COLORS.accent
-        try {
-          return Cesium.Color.fromCssColorString(css)
-        } catch {
-          return Cesium.Color.DODGERBLUE
-        }
-      }
-
-      /** Surface height at a lon/lat when terrain is loaded, otherwise 0. */
-      const agentSurfaceHeight = (Cesium, viewer, lon, lat) => {
-        try {
-          const height = viewer.scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lon, lat))
-          if (Number.isFinite(height)) return height
-        } catch {
-          // No terrain provider: the ellipsoid surface is height 0.
-        }
-        return 0
-      }
-
-      const agentLabelText = (text, value) =>
-        typeof text === 'string' && text !== '' ? text : typeof value === 'string' ? value : ''
-
-      /** Add a result label anchored on a ground point. */
-      const addAgentGroundLabel = (Cesium, add, lon, lat, text) =>
-        add({
-          position: Cesium.Cartesian3.fromDegrees(lon, lat),
-          label: vectorLabel(Cesium, text, {
-            heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-          }),
-        })
-
-      /**
-       * Draw a host-validated GeoJSON FeatureCollection. Every annotation is
-       * ground-draped so it stays visible on terrain and imagery; optional
-       * GeoJSON heights are therefore ignored here (measurements keep them).
-       */
-      function drawAgentOverlay(Cesium, viewer, geojson, style, caption) {
-        const state = agentOverlayRef.current
-        const firstEntity = state.draw.length
-        const color = agentOverlayColor(Cesium, style)
-        const byType = { points: 0, lines: 0, polygons: 0 }
-        const bbox = { west: Infinity, south: Infinity, east: -Infinity, north: -Infinity }
-        let drawn = 0
-        let descriptor = null
-        const add = (options) => {
-          const entity = vectorRef.current.add(options, descriptor)
-          state.draw.push(entity)
-          return entity
-        }
-        const track = (coordinates) => {
-          if (Array.isArray(coordinates)) {
-            if (typeof coordinates[0] === 'number' && coordinates.length >= 2) {
-              const [lon, lat] = coordinates
-              if (Number.isFinite(lon) && Number.isFinite(lat)) {
-                bbox.west = Math.min(bbox.west, lon)
-                bbox.south = Math.min(bbox.south, lat)
-                bbox.east = Math.max(bbox.east, lon)
-                bbox.north = Math.max(bbox.north, lat)
-              }
-            } else {
-              for (const item of coordinates) track(item)
-            }
+      // F2: rename / note / delete / export one drawn feature.
+      const annotations = createAnnotationActions({
+        stateRef: agentOverlayRef,
+        viewerRef,
+        getSelection: () => vectorSelection,
+        // Replays keep the command's own origin; a brand-new annotation is user data.
+        draw: (geojson, style, caption, origin) => drawAgentOverlay(cesiumRef.current, viewerRef.current, geojson, style, caption, origin ?? 'user'),
+        showToast,
+        t,
+        onChanged: (event) => {
+          syncAgentOverlayCount()
+          let reselected = false
+          if (event?.action === 'geometry' || event?.action === 'update') {
+            reselected = Boolean(event?.command && event?.feature && vectorRef.current?.selectByFeature?.(event.command, event.feature))
+          } else if (event?.action === 'remove' && event?.command && vectorSelection?.feature && vectorSelection.feature !== event.feature) {
+            reselected = Boolean(vectorRef.current?.selectByFeature?.(event.command, vectorSelection.feature))
           }
-        }
-        const flat2d = (positions) => {
-          // Cesium's fromDegreesArray takes lon/lat pairs; optional heights are
-          // dropped on purpose here because these primitives are ground-draped.
-          const flat = []
-          for (const position of positions) {
-            if (!Array.isArray(position) || position.length < 2) continue
-            flat.push(position[0], position[1])
-          }
-          return flat
-        }
-        const nameOf = (properties) => {
-          const name = properties?.name
-          return typeof name === 'string' && name.trim() !== '' ? name.trim() : ''
-        }
-        const drawLine = (coordinates, name) => {
-          if (!Array.isArray(coordinates) || coordinates.length < 2) return
-          add({
-            polyline: {
-              positions: Cesium.Cartesian3.fromDegreesArray(flat2d(coordinates)),
-              width: 3,
-              material: color,
-              depthFailMaterial: color.withAlpha(0.55),
-              clampToGround: true,
-            },
-          })
-          byType.lines += 1
-          drawn += 1
-          track(coordinates)
-          if (name !== '') {
-            const middle = coordinates[Math.floor(coordinates.length / 2)]
-            addAgentGroundLabel(Cesium, add, middle[0], middle[1], name)
-          }
-        }
-        const drawPolygon = (rings, name) => {
-          if (!Array.isArray(rings) || rings.length === 0 || !Array.isArray(rings[0])) return
-          const outer = Cesium.Cartesian3.fromDegreesArray(flat2d(rings[0]))
-          if (outer.length < 3) return
-          const holes = rings.slice(1).map((ring) => new Cesium.PolygonHierarchy(Cesium.Cartesian3.fromDegreesArray(flat2d(ring))))
-          add({ polygon: { hierarchy: new Cesium.PolygonHierarchy(outer, holes), material: color.withAlpha(0.26), outline: false, perPositionHeight: false } })
-          // Ground polygons do not draw an outline reliably, so trace the rings.
-          for (const ring of rings) {
-            if (!Array.isArray(ring) || ring.length < 2) continue
-            const closed = ring.slice()
-            const first = closed[0]
-            const last = closed[closed.length - 1]
-            if (first[0] !== last[0] || first[1] !== last[1]) closed.push(first)
-            add({
-              polyline: {
-                positions: Cesium.Cartesian3.fromDegreesArray(flat2d(closed)),
-                width: 2,
-                material: color,
-                depthFailMaterial: color.withAlpha(0.55),
-                clampToGround: true,
-              },
-            })
-          }
-          byType.polygons += 1
-          drawn += 1
-          for (const ring of rings) track(ring)
-          if (name !== '') {
-            let lon = 0
-            let lat = 0
-            for (const position of rings[0]) {
-              lon += position[0]
-              lat += position[1]
-            }
-            addAgentGroundLabel(Cesium, add, lon / rings[0].length, lat / rings[0].length, name)
-          }
-        }
-        const drawPoint = (coordinates, name) => {
-          if (!Array.isArray(coordinates) || coordinates.length < 2) return
-          add({
-            position: Cesium.Cartesian3.fromDegrees(coordinates[0], coordinates[1]),
-            point: {
-              pixelSize: 11,
-              color,
-              outlineColor: Cesium.Color.WHITE,
-              outlineWidth: 2,
-              heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-              disableDepthTestDistance: Number.POSITIVE_INFINITY,
-            },
-          })
-          byType.points += 1
-          drawn += 1
-          track(coordinates)
-          if (name !== '') addAgentGroundLabel(Cesium, add, coordinates[0], coordinates[1], name)
-        }
-        const drawGeometry = (geometry, properties) => {
-          if (geometry === null || typeof geometry !== 'object') return
-          const label = agentLabelText(nameOf(properties), caption)
-          descriptor = { group: {}, kind: t('layers.vectorDrawn'), title: label || t('layers.vectorDrawn'), summary: t(`vector.geometry.${geometry.type.replace('Multi', '')}`),
-            rows: Object.entries(properties ?? {}).filter(([key]) => key !== 'name').slice(0, 12).map(([key, value]) => [key, formatValue(value)]) }
-          switch (geometry.type) {
-            case 'GeometryCollection':
-              for (const child of geometry.geometries ?? []) drawGeometry(child, properties)
-              break
-            case 'Point':
-              drawPoint(geometry.coordinates, label)
-              break
-            case 'MultiPoint':
-              for (const position of geometry.coordinates ?? []) drawPoint(position, label)
-              break
-            case 'LineString':
-              drawLine(geometry.coordinates, label)
-              break
-            case 'MultiLineString':
-              for (const line of geometry.coordinates ?? []) drawLine(line, label)
-              break
-            case 'Polygon':
-              drawPolygon(geometry.coordinates, label)
-              break
-            case 'MultiPolygon':
-              for (const polygon of geometry.coordinates ?? []) drawPolygon(polygon, label)
-              break
-            default:
-              break
-          }
-        }
-        const features = Array.isArray(geojson?.features) ? geojson.features : []
-        for (const feature of features) {
-          if (feature?.geometry?.type === 'GeometryCollection') {
-            for (const child of feature.geometry.geometries ?? []) {
-              drawGeometry(child, feature.properties)
-            }
-          } else {
-            drawGeometry(feature?.geometry, feature?.properties)
-          }
-        }
-        state.drawnFeatures += drawn
-        if (drawn > 0) {
-          const command = {
-            geojson,
-            style,
-            drawn,
-            ...(typeof caption === 'string' && caption !== '' ? { caption } : {}),
-          }
-          state.entityGroups.set(command, state.draw.slice(firstEntity))
-          state.drawCommands.push(command)
+          if (!reselected) vectorRef.current?.clearSelection()
           markSceneDirty()
-        }
-        syncAgentOverlayCount()
-        const rounded = (value, digits = 6) => Math.round(value * 10 ** digits) / 10 ** digits
-        const hasBox = Number.isFinite(bbox.west) && Number.isFinite(bbox.east)
-        return {
-          drawn,
-          by_type: byType,
-          bbox: hasBox
-            ? { west: rounded(bbox.west), south: rounded(bbox.south), east: rounded(bbox.east), north: rounded(bbox.north) }
-            : null,
-        }
-      }
+          saveSceneSnapshot(true)
+        },
+      })
 
-      /** Compute and (by default) draw a measurement; returns structured values. */
-      function measureAgentOverlay(Cesium, viewer, args) {
-        const state = agentOverlayRef.current
-        const firstEntity = state.measure.length
-        const mode = args.mode
-        const points = Array.isArray(args.points) ? args.points : []
-        const round = (value, digits = 3) => Math.round(value * 10 ** digits) / 10 ** digits
-        if (points.length < 2) throw new Error(t('agent.badMeasure', { message: 'need at least 2 points' }))
-        const located = points.map((position) => {
-          const lon = position[0]
-          const lat = position[1]
-          const height = Number.isFinite(position[2]) ? position[2] : agentSurfaceHeight(Cesium, viewer, lon, lat)
-          return { lon, lat, height }
-        })
-        const ground = located.map((point) => Cesium.Cartesian3.fromDegrees(point.lon, point.lat, 0))
-        const draw = args.draw !== false
-        const color = Cesium.Color.fromCssColorString(VECTOR_COLORS.accent)
-        const descriptor = { group: {}, kind: t('layers.vectorMeasured'), title: t(`tool.${mode}`), summary: '' }
-        const add = (options) => {
-          const entity = vectorRef.current.add(options, descriptor)
-          state.measure.push(entity)
-          return entity
-        }
-        const dot = (lon, lat, height) =>
-          add({
-            position: Cesium.Cartesian3.fromDegrees(lon, lat, height),
-            point: {
-              pixelSize: 8,
-              color,
-              outlineColor: Cesium.Color.WHITE,
-              outlineWidth: 1,
-              disableDepthTestDistance: Number.POSITIVE_INFINITY,
-            },
-          })
-        const result = { mode, points: points.length, drawn: draw }
-        if (mode === 'distance') {
-          const distance = geodesicLength(Cesium, ground)
-          result.distance_m = round(distance)
-          result.distance_km = round(distance / 1000, 4)
-          if (draw) {
-            for (const point of located) dot(point.lon, point.lat, point.height)
-            add({
-              polyline: {
-                positions: ground,
-                width: 3,
-                material: color,
-                depthFailMaterial: color.withAlpha(0.55),
-                clampToGround: true,
-              },
-            })
-            const last = located[located.length - 1]
-            addAgentGroundLabel(Cesium, add, last.lon, last.lat, t('measure.total', { value: formatDistance(distance) }))
-          }
-        } else if (mode === 'area') {
-          if (points.length < 3) throw new Error(t('agent.badMeasure', { message: 'area needs at least 3 points' }))
-          const area = planarArea(Cesium, ground)
-          const perimeter = geodesicLength(Cesium, [...ground, ground[0]])
-          result.area_m2 = round(area)
-          result.area_km2 = round(area / 1e6, 6)
-          result.perimeter_m = round(perimeter)
-          if (draw) {
-            add({ polygon: { hierarchy: new Cesium.PolygonHierarchy(ground), material: color.withAlpha(0.28), outline: false, perPositionHeight: false } })
-            add({
-              polyline: {
-                positions: [...ground, ground[0]],
-                width: 3,
-                material: color,
-                depthFailMaterial: color.withAlpha(0.55),
-                clampToGround: true,
-              },
-            })
-            let lon = 0
-            let lat = 0
-            for (const point of located) {
-              lon += point.lon
-              lat += point.lat
-            }
-            addAgentGroundLabel(Cesium, add, lon / located.length, lat / located.length, t('measure.areaLabel', { value: formatArea(area) }))
-          }
-        } else if (mode === 'height') {
-          if (points.length !== 2) throw new Error(t('agent.badMeasure', { message: 'height needs exactly 2 points' }))
-          const from = located[0]
-          const to = located[1]
-          const delta = to.height - from.height
-          const horizontal = new Cesium.EllipsoidGeodesic(
-            Cesium.Cartographic.fromDegrees(from.lon, from.lat, from.height),
-            Cesium.Cartographic.fromDegrees(to.lon, to.lat, to.height),
-          ).surfaceDistance
-          const slope = horizontal > 0 ? (Math.atan2(delta, horizontal) * 180) / Math.PI : 0
-          result.height_m = round(delta)
-          result.height_from_m = round(from.height)
-          result.height_to_m = round(to.height)
-          result.horizontal_m = round(horizontal)
-          result.slope_deg = round(slope, 2)
-          if (draw) {
-            for (const point of located) dot(point.lon, point.lat, point.height)
-            add({
-              polyline: {
-                positions: located.map((point) => Cesium.Cartesian3.fromDegrees(point.lon, point.lat, point.height)),
-                width: 3,
-                material: color,
-                depthFailMaterial: color.withAlpha(0.55),
-              },
-            })
-            add({ position: Cesium.Cartesian3.fromDegrees(to.lon, to.lat, to.height), label: vectorLabel(Cesium,
-              t('measure.height', { value: `${delta >= 0 ? '+' : ''}${delta.toFixed(2)} m`, distance: formatDistance(horizontal) })) })
-          }
-        } else {
-          throw new Error(t('agent.badMeasure', { message: `unsupported mode ${String(mode)}` }))
-        }
-        // `measured_points` counts what is currently drawn, matching the entity
-        // count in `overlays`; a numeric-only measurement adds no overlay.
-        if (draw) {
-          state.measuredCount += points.length
-          const command = { mode, points, draw: true, result }
-          state.entityGroups.set(command, state.measure.slice(firstEntity))
-          state.measureCommands.push(command)
-          markSceneDirty()
-        }
-        syncAgentOverlayCount()
-        descriptor.summary = state.measure.slice(firstEntity).map((entity) => entity.label?.text?.getValue?.()).filter(Boolean).join(' · ')
-        vectorRef.current.refresh(descriptor)
-        return result
-      }
-      //#endregion Agent overlays
+      // F2b: click-to-draw point / line / area annotation; naming and persistence
+      // stay in the annotation actions above.
+      const annotationTool = createAnnotationTool({
+        getCesium: () => cesiumRef.current,
+        getViewer: () => viewerRef.current,
+        pickSurface,
+        setTool: setToolMode,
+        showToast,
+        t,
+        onFinish: annotations.add,
+      })
+
+      // Switching to another tool drops the unfinished annotation draft.
+      React.useEffect(() => {
+        if (tool !== 'annotate') annotationTool.abort()
+      }, [tool])
+
+      // F2b2: vertex handles for the selected shape; each edit replays one command.
+      const annotationEditor = createAnnotationEditor({
+        getCesium: () => cesiumRef.current,
+        getViewer: () => viewerRef.current,
+        getRoot: () => rootRef.current,
+        pickSurface,
+        updateGeometry: annotations.geometry,
+        showToast,
+        t,
+      })
+      React.useEffect(() => { annotationEditor.focus(vectorSelection) }, [vectorSelection])
+      React.useEffect(() => () => annotationEditor.dispose(), [])
+
+      // F3: one export path for download, host file and chat hand-off.
+      const vectorExport = createVectorExport({ stateRef: agentOverlayRef, getMeta: () => metaRef.current, getSession: () => sessionId, showToast, t })
+
+      const vectorRenderer = createVectorRenderer({
+        getState: () => agentOverlayRef.current,
+        getVector: () => vectorRef.current,
+        t,
+        markSceneDirty: () => markSceneDirty(),
+        syncOverlayCount: () => syncAgentOverlayCount(),
+      })
+      const drawAgentOverlay = (Cesium, viewer, geojson, style, caption, origin) =>
+        vectorRenderer.drawAgentOverlay(Cesium, viewer, geojson, style, caption, origin)
+      const measureAgentOverlay = (Cesium, viewer, args) =>
+        vectorRenderer.measureAgentOverlay(Cesium, viewer, args)
 
       //#region analysis engine ---------------------------------------------------
       // The engine (profile / flood / sunlight, entity lifecycle, shadow restore) is
@@ -1207,6 +1028,22 @@ const h = React.createElement
         getCesium: () => cesiumRef.current, getViewer: () => viewerRef.current, pickSurface, setTool: setToolMode, runAnalysis: analyzeCommand, showToast, t,
       })
       profileToolRef.current = profileTool
+
+      // F5: profile v2 — drag either endpoint to re-run with the same height source,
+      // and mirror chart hovers as one readout point on the globe.
+      const profileEdit = createProfileEdit({
+        getCesium: () => cesiumRef.current, getViewer: () => viewerRef.current, getRoot: () => rootRef.current, pickSurface, showToast, t,
+        onHover: (index) => setProfileHover(index),
+        onRecompute: ({ from, to, source }) => analyzeCommand({
+          action: 'profile',
+          from,
+          to,
+          ...(Number.isInteger(analysisRef.current?.result?.requested_samples) ? { samples: analysisRef.current.result.requested_samples } : {}),
+          ...(source === 'terrain' ? { source: 'terrain' } : {}),
+        })
+          .catch((error) => showToast(t('profile.recomputeFailed', { message: error?.message ?? String(error) }))),
+      })
+      React.useEffect(() => { profileEdit.sync(analysis); return () => profileEdit.clear() }, [analysis])
       //#endregion analysis engine
 
       //#region shader engine ----------------------------------------------------
@@ -1219,7 +1056,10 @@ const h = React.createElement
         findLayer,
         entries: shaderEntriesRef,
         tickRef: shaderTickRef,
-        setShaderActive,
+        setShaderActive: (list) => {
+          setShaderActive(list)
+          markSceneDirty()
+        },
       })
       const shaderCommand = (args = {}) => shaderEngine.command(args)
       const shaderActiveList = () => shaderEngine.activeList()
@@ -1233,6 +1073,7 @@ const h = React.createElement
       // rebuilt into the next viewer. Writes are debounced through a dirty flag
       // plus a short timer, and flushed synchronously on unmount/page hide.
       const sceneDirtyRef = React.useRef(false)
+      const restoringRef = React.useRef(false)
       // Whether a restore decision was already made for this mount; a session id
       // that arrives after the viewer is ready gets exactly one late restore.
       const sceneRestoredRef = React.useRef(false)
@@ -1284,11 +1125,15 @@ const h = React.createElement
             preset: entry.preset,
             params: { ...entry.params },
           })),
+          ...(Object.keys(rasterFrameController.snapshotFrames()).length > 0
+            ? { rasterFrames: rasterFrameController.snapshotFrames() }
+            : {}),
         }
       }
 
       /** Persist the current scene locally and hand the body to the host store. */
       const saveSceneSnapshot = (forceHost = false) => {
+        if (restoringRef.current) return
         const session = sessionRef.current
         if (typeof session !== 'string' || session === '') return
         try {
@@ -1301,6 +1146,20 @@ const h = React.createElement
           // Persistence must never take the panel down.
         }
       }
+
+      const rasterFrameController = createRasterFrameController({
+        getSources: () => sourcesRef.current,
+        getOverlayLayers: () => overlayLayersRef.current,
+        applyImagery,
+        getFrameMap: () => rasterFramesRef.current,
+        setFrameMap: (next) => {
+          rasterFramesRef.current = next
+          setRasterFrames(next)
+        },
+        markSceneDirty,
+        saveSceneSnapshot,
+        t,
+      })
 
       /**
        * A saved layer may point at a folder the host no longer serves, or a remote
@@ -1318,6 +1177,7 @@ const h = React.createElement
         const Cesium = cesiumRef.current
         const viewer = viewerRef.current
         if (!Cesium || !viewer || snapshot === null) return
+        restoringRef.current = true
         setRestoringScene(snapshot.layers.length > 0)
         try {
           // Camera first: the saved viewpoint is local data, so applying it before
@@ -1369,7 +1229,9 @@ const h = React.createElement
           }
           for (const command of snapshot.annotations.draw) {
             try {
-              drawAgentOverlay(Cesium, viewer, command.geojson, command.style, command.caption)
+              // Restored commands keep the origin they were saved with, so the
+              // Agent/user/import split still holds after a reload.
+              drawAgentOverlay(Cesium, viewer, command.geojson, command.style, command.caption, overlayOriginOf(command))
             } catch {
               // A stale annotation is not worth failing the restore.
             }
@@ -1395,12 +1257,103 @@ const h = React.createElement
               // The saved analysis may no longer have usable height data.
             }
           }
+          if (snapshot.rasterFrames) {
+            try {
+              await rasterFrameController.restoreFrames(snapshot.rasterFrames)
+            } catch {
+              // Stale raster frame selections are best-effort.
+            }
+          }
+          // F02: a compacted save tells the user what was omitted instead of silently losing data.
+          if (snapshot.compacted) showToast(t('toast.snapshotCompacted', { draw: snapshot.compacted.dropped_draw ?? 0, features: snapshot.compacted.dropped_features ?? 0 }))
         } finally {
+          restoringRef.current = false
           setRestoringScene(false)
           sceneDirtyRef.current = false
         }
       }
       //#endregion scene snapshot
+
+      function clearLiveSceneForInit() {
+        const viewer = viewerRef.current
+        for (const id of [...shaderEntriesRef.current.keys()]) detachShaderForLayer(id, false)
+        releaseShaderTick()
+        shaderEntriesRef.current.clear()
+        setShaderActive([])
+        for (const layer of layersRef.current) {
+          try { viewer?.scene?.primitives?.remove(layer.tileset) } catch { /* already detached */ }
+        }
+        layersRef.current = []
+        setLayers([])
+        clearMeasure()
+        clearAgentOverlaysInState(agentOverlayRef.current, viewerRef.current, 'all')
+        syncAgentOverlayCount()
+        clearAnalysis()
+        vectorRef.current?.clearSelection?.()
+      }
+
+      function isCleanRasterScene() {
+        return (
+          layersRef.current.length === 0 &&
+          agentOverlayRef.current.draw.length === 0 &&
+          agentOverlayRef.current.measure.length === 0 &&
+          analysisRef.current.operation === null &&
+          analysisCommandRef.current === null &&
+          shaderEntriesRef.current.size === 0 &&
+          measureRef.current.entities.length === 0
+        )
+      }
+
+      function resolveInitialSceneForMount(rawProp, currentSessionId) {
+        const pending = initialSceneCoordinator.consumePending(currentSessionId)
+        if (pending?.active) return pending
+        if (rawProp !== null && rawProp !== undefined) {
+          const normalized = normalizeInitialScene(rawProp, currentSessionId)
+          if (normalized.active) return normalized
+        }
+        return null
+      }
+
+      async function applyInitialScene(normalized, catalogOverride = null) {
+        const catalog = catalogOverride ?? baseCatalogRef.current ?? { config: sourcesRef.current, defaults }
+        const Cesium = cesiumRef.current
+        const viewer = viewerRef.current
+        if (!Cesium || !viewer || !normalized?.active) return { applied: false }
+        return applyInitialSceneToViewer(
+          {
+            Cesium,
+            viewer,
+            baseConfig: catalog.config,
+            defaultsConfig: catalog.defaults,
+            setRestoring: (flag) => {
+              restoringRef.current = flag
+              if (!flag) sceneDirtyRef.current = false
+            },
+            clearLiveScene: clearLiveSceneForInit,
+            setInMemorySources: (nextConfig) => {
+              sourcesRef.current = nextConfig
+              setSources(nextConfig)
+            },
+            applyImagery,
+            syncOverlays: async (list) => {
+              try {
+                await net.withNetworkTimeout(overlayLayersRef.current?.sync(list) ?? Promise.resolve(), 10000)
+              } catch { /* timed-out overlay keeps syncing without blocking panel ready */ }
+            },
+            clearTerrain: () => {
+              try {
+                viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider()
+                setTerrainError('')
+              } catch { /* ignore */ }
+            },
+            markApplied: (signature) => {
+              appliedInitSigRef.current = signature
+              sceneDirtyRef.current = false
+            },
+          },
+          normalized,
+        )
+      }
 
       function layerLabel(tileset) {
         const found = layersRef.current.find((entry) => entry.tileset === tileset)
@@ -1413,7 +1366,6 @@ const h = React.createElement
         getViewer: () => viewerRef.current,
         toolRef,
         measureRef,
-        setPickInfo,
         showToast,
         pickSurface,
         redrawMeasure,
@@ -1426,8 +1378,21 @@ const h = React.createElement
         onOverlayClick: (position) => vectorRef.current?.click(position),
         t,
       })
-      const { pickResult, pickAt, onCanvasClick } = pointerTools
+      const { pickResult, onCanvasClick } = pointerTools
       const finishMeasure = () => pointerTools.finishMeasure()
+      const measurePreview = createMeasurePreview({
+        getCesium: () => cesiumRef.current,
+        getViewer: () => viewerRef.current,
+        toolRef,
+        measureRef,
+        pickSurface,
+        geodesicLength,
+        planarArea,
+        formatDistance,
+        formatArea,
+        t,
+      })
+      measurePreviewRef.current = measurePreview
 
       function resetView() {
         const Cesium = cesiumRef.current
@@ -1442,12 +1407,6 @@ const h = React.createElement
         })
       }
 
-      /** Hide the panel chrome while a clean snapshot is rendered. */
-      const setChromeHidden = (hidden) => {
-        const root = rootRef.current
-        if (root) root.classList.toggle('mv-capturing', hidden)
-      }
-
       // Capture-HUD text painter lives in src/client/scene/capture-hud.js; the
       // refs are injected so this file stays inside its line budget.
       const drawCaptureOverlay = createCaptureHud({
@@ -1460,18 +1419,6 @@ const h = React.createElement
         t,
       })
 
-      /** Wait for the next painted frame, but never hang on a hidden tab. */
-      const nextFrames = (count) =>
-        new Promise((resolve) => {
-          let left = count
-          const step = () => {
-            left -= 1
-            if (left <= 0) resolve()
-            else requestAnimationFrame(step)
-          }
-          requestAnimationFrame(step)
-        })
-
       // Capture (screenshot / Agent snapshot) lives in src/client/scene/capture.js.
       const capture = createCaptureService({
         getViewer: () => viewerRef.current,
@@ -1483,8 +1430,6 @@ const h = React.createElement
         getLayers: () => layersRef.current,
         t,
         showToast,
-        setChromeHidden,
-        nextFrames,
         revealPanel,
         drawCaptureOverlay,
         drawVectorLabels: (context, width, height) => vectorRef.current?.drawLabels(context, width, height),
@@ -1520,7 +1465,7 @@ const h = React.createElement
       })
       // Dedicated scene-details card (whole scene or one layer) instead of
       // inlining camera telemetry into the long, narrow layer list.
-      const sceneDetails = useSceneDetails({ t, stats, config: sources, layers, analysis, shaderActive })
+      const sceneDetails = useSceneDetails({ t, stats, config: sources, layers, analysis, shaderActive, embedded: true })
 
       /**
        * "Ask Agent": capture the current scene as context and inject it into the
@@ -1571,6 +1516,7 @@ const h = React.createElement
         layer.visible = visible
         layer.tileset.show = visible
         syncLayers()
+        saveSceneSnapshot(true)
         return layer
       }
 
@@ -1672,54 +1618,12 @@ const h = React.createElement
           /* already detached */
         }
         syncLayers()
+        saveSceneSnapshot(true)
         return layer
       }
 
-      function collectStats() {
-        const Cesium = cesiumRef.current
-        const viewer = viewerRef.current
-        if (!Cesium || !viewer) return null
-        const layerRows = layersRef.current.map((layer) => {
-          const statistics = layer.tileset.statistics ?? {}
-          return {
-            id: layer.id,
-            name: layer.name,
-            tiles: statistics.numberOfTilesWithContentReady ?? statistics.numberOfTilesLoaded,
-            pending: statistics.numberOfPendingRequests,
-            triangles: statistics.numberOfTrianglesSelected,
-            memory: layer.tileset.cacheBytes ?? layer.tileset.totalMemoryUsageInBytes,
-          }
-        })
-        const heading = Cesium.Math.toDegrees(viewer.camera.heading ?? 0)
-        const pitch = Cesium.Math.toDegrees(viewer.camera.pitch ?? 0)
-        return {
-          height: formatHeight(viewer.camera.positionCartographic.height),
-          heading: `${heading.toFixed(0)}°`,
-          pitch: `${pitch.toFixed(0)}°`,
-          layers: layerRows,
-        }
-      }
-
-      /** The original source behind a layer, for the Host inspector. */
-      function sourceOfLayer(layer) {
-        if (layer?.source) return layer.source
-        if (typeof layer?.url === 'string' && /^https?:\/\//i.test(layer.url)) {
-          return { kind: 'remote', url: layer.url }
-        }
-        return null
-      }
-
-      /** Runtime counters merged into the Host report when the panel is online. */
-      function layerRuntime(layer) {
-        const statistics = layer?.tileset?.statistics ?? {}
-        const memory = layer?.tileset?.cacheBytes ?? layer?.tileset?.totalMemoryUsageInBytes
-        return {
-          tiles: statistics.numberOfTilesWithContentReady ?? statistics.numberOfTilesLoaded ?? 0,
-          pending: statistics.numberOfPendingRequests ?? 0,
-          triangles: statistics.numberOfTrianglesSelected ?? 0,
-          memory: typeof memory === 'number' ? memory : 0,
-        }
-      }
+      const collectStats = () =>
+        collectLayerStats({ Cesium: cesiumRef.current, viewer: viewerRef.current, layers: layersRef.current, formatHeight })
 
       /** Run the Host data-health inspector for one loaded layer. */
       async function inspectLayer(layerId) {
@@ -1778,7 +1682,7 @@ const h = React.createElement
           try {
             url = await localPathToUrl(value)
           } catch (error) {
-            showToast(message(error))
+            showToast(formatScanFailure(t, error))
             return
           }
         } else if (!/^https?:\/\//i.test(value)) {
@@ -1807,9 +1711,10 @@ const h = React.createElement
         getSources: () => sourcesRef.current,
         getLayers: () => layersRef.current,
         getOverlayLayers: () => overlayLayersRef.current,
+        getRasterFrames: () => rasterFramesRef.current,
         getAgentOverlays: () => agentOverlayRef.current,
         getToolMode: () => toolRef.current,
-        getFps: () => fps,
+        getFps: () => fpsRef.current,
         getBusy: () => busy,
         t,
         redactUrl,
@@ -1870,6 +1775,7 @@ const h = React.createElement
         drawAgentOverlay,
         measureAgentOverlay,
         buildSceneReport,
+        setRasterFrame: rasterFrameController.commandFrame,
       })
       const runCommand = (action, args = {}, session = null) => commandBridge.runCommand(action, args, session)
       commandRef.current = runCommand
@@ -1910,41 +1816,44 @@ const h = React.createElement
           setBridgeReload(false)
           setBridgeOn(true)
         }
+        const cancelledIds = new Set()
+        let activeCancel = null
+        const onCancel = (event) => {
+          try {
+            const payload = JSON.parse(event.data)
+            if (payload?.id) cancelledIds.add(payload.id)
+            if (payload?.action === 'authorize' || accessRef.current) settleAccess({ allowed: false, message: t('access.denied') })
+            if (activeCancel && (!payload?.id || activeCancel.id === payload.id)) activeCancel.reject(new Error('cancelled'))
+          } catch { /* ignore malformed cancel frame */ }
+        }
         const onCommand = (event) => {
           let payload
-          try {
-            payload = JSON.parse(event.data)
-          } catch {
-            return
-          }
+          try { payload = JSON.parse(event.data) } catch { return }
           if (!payload?.id) return
-          // Per-command watchdogs: a command that never settles (a camera flight
-          // driven by a paused render loop, a stalled terrain fetch, a bug) must
-          // not wedge every later command. On timeout the panel acknowledges the
-          // failure and the command chain moves on; late work is ignored by the
-          // Host because the pending command id is already settled.
+          // Per-command watchdogs: a command that never settles must not wedge later commands.
           const commandBudgets = { capture: 40000, report: 45000, load: 40000 }
           commandChainRef.current = commandChainRef.current
             .then(async () => {
+              if (cancelledIds.has(payload.id)) return
               let watchdog = null
               try {
-                // The authorisation dialog only needs meta + DOM: answer it while
-                // Cesium is still booting so the Host's 30 s deadline is not spent
-                // waiting for the engine.
                 if (payload.action !== 'authorize') await waitForPanelReady()
+                if (cancelledIds.has(payload.id)) return
                 const budgetMs = commandBudgets[payload.action] ?? 15000
                 const command = commandRef.current(payload.action, payload.args ?? {}, bridgeSession)
                 const budget = new Promise((_, reject) => {
+                  activeCancel = { id: payload.id, reject }
                   watchdog = setTimeout(
                     () => reject(new Error(t('agent.commandTimeout', { seconds: Math.round(budgetMs / 1000) }))),
                     budgetMs,
                   )
                 })
                 const result = await Promise.race([command, budget])
-                await ack({ session: bridgeSession, id: payload.id, ok: true, result })
+                if (!cancelledIds.has(payload.id)) await ack({ session: bridgeSession, id: payload.id, ok: true, result })
               } catch (error) {
-                await ack({ session: bridgeSession, id: payload.id, ok: false, error: message(error) })
+                if (!cancelledIds.has(payload.id)) await ack({ session: bridgeSession, id: payload.id, ok: false, error: message(error) })
               } finally {
+                activeCancel = null
                 if (watchdog !== null) clearTimeout(watchdog)
               }
             })
@@ -1976,12 +1885,14 @@ const h = React.createElement
         }
         source.addEventListener('hello', onHello)
         source.addEventListener('command', onCommand)
+        source.addEventListener('cancel', onCancel)
         source.addEventListener('error', onError)
         setBridgeOn(false)
         return () => {
           if (retryTimer !== null) clearTimeout(retryTimer)
           source.removeEventListener('hello', onHello)
           source.removeEventListener('command', onCommand)
+          source.removeEventListener('cancel', onCancel)
           source.removeEventListener('error', onError)
           try {
             source.close()
@@ -2013,9 +1924,12 @@ const h = React.createElement
             metaRef.current = meta
             setMeta(meta)
             const [Cesium, catalog] = await Promise.all([loadCesium(), loadSources(meta)])
+            const bootTerrain = catalog.config.terrain?.find((item) => item.id === catalog.config.settings?.terrain) ?? null
+            if (bootTerrain) prefetchTerrainProvider(Cesium, bootTerrain)
             await loadCesiumStyle()
             if (cancelled || !globeRef.current) return
             cesiumRef.current = Cesium
+            baseCatalogRef.current = { config: catalog.config, defaults: catalog.defaults }
             sourcesRef.current = catalog.config
             setSources(catalog.config)
             setDefaults(catalog.defaults)
@@ -2048,17 +1962,21 @@ const h = React.createElement
             })
             viewerRef.current = viewer; announceViewerReady(viewerRef, viewer)
             vectorRef.current = createVectorInteraction({ Cesium, viewer, root: rootRef.current, getTool: () => toolRef.current,
-              onSelect: (selection) => { setVectorSelection(selection); if (selection) setPickInfo(null) } })
+              onSelect: (selection) => setVectorSelection(selection) })
             viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#060a12')
             // Apply the persisted render tier before the first frame: resolution
             // scale and terrain LOD are the two biggest per-frame costs.
             applyQuality(viewer, catalog.config.settings?.quality)
+            const bootScene = resolveInitialSceneForMount(initialScenePropRef.current, sessionRef.current)
+            const bootRasterOverride = bootScene !== null && (bootScene.hasLayers || bootScene.replaceScene)
             viewer.camera.setView({ destination: Cesium.Cartesian3.fromDegrees(104, 31, 14000000) })
-            await applyImagery(catalog.config.settings.imagery, false)
-            // Terrain metadata can fail or hang (network/proxy); it must not hold the
-            // loading overlay. Start it in the background; the switch itself shows a
-            // toast and falls back to the ellipsoid on failure.
-            if (catalog.config.settings.terrain) void applyTerrain(catalog.config.settings.terrain, false).catch(() => {})
+            if (!bootRasterOverride) {
+              await applyImagery(catalog.config.settings.imagery, false)
+              // Terrain metadata can fail or hang (network/proxy); it must not hold the
+              // loading overlay. Start it in the background; the switch itself shows a
+              // toast and falls back to the ellipsoid on failure.
+              if (catalog.config.settings.terrain) void applyTerrain(catalog.config.settings.terrain, false).catch(() => {})
+            }
             applyGlobeDepthTest()
             // L3 raster overlays: created after the basemap so the stack order is
             // basemap (index 0) -> overlays (appended above). A failed overlay is a
@@ -2071,11 +1989,16 @@ const h = React.createElement
               onError: (error, source) =>
                 showToast(t('toast.overlayFailed', { name: source?.name ?? '', message: message(error) })),
             })
-            try {
-              await withNetworkTimeout(overlayLayersRef.current.sync(catalog.config.rasterOverlays ?? []), 10000)
-            } catch {
-              // A hung overlay provider keeps syncing in the background; the panel
-              // becomes ready and the failed overlay reports itself through onError.
+            if (!bootRasterOverride) {
+              try {
+                await net.withNetworkTimeout(overlayLayersRef.current.sync(catalog.config.rasterOverlays ?? []), 10000)
+              } catch {
+                // A hung overlay provider keeps syncing in the background; the panel
+                // becomes ready and the failed overlay reports itself through onError.
+              }
+            }
+            if (bootScene !== null) {
+              await applyInitialScene(bootScene, baseCatalogRef.current)
             }
             const handler = installCanvasInput({
               Cesium,
@@ -2083,6 +2006,7 @@ const h = React.createElement
               getViewer: () => viewerRef.current,
               getTool: () => toolRef.current,
               onCanvasClick,
+              onPointerMove: (position) => measurePreviewRef.current?.onMove(position),
               finishMeasure,
               sampleCursor,
               flyToCartographic,
@@ -2097,12 +2021,13 @@ const h = React.createElement
             // commands wait for this so they cannot race the restored camera. The
             // host store is tried first (it survives origin changes), then the
             // localStorage cache.
-            const savedScene = typeof sessionId === 'string' && sessionId !== '' ? await loadSceneSnapshot(sessionId) : null
+            const savedScene = typeof sessionId === 'string' && sessionId !== '' && !(bootScene?.skipSnapshot) ? await loadSceneSnapshot(sessionId) : null
+            if (savedScene !== null && bootScene?.view) savedScene.view = null
             // Mark the restore decision before phase becomes ready so the late-restore
             // effect does not start a second one. The restore itself runs in the
             // background: a stale or hanging layer load must never keep the loading
             // overlay up (each layer load is timeout-guarded inside restore).
-            sceneRestoredRef.current = typeof sessionId === 'string' && sessionId !== ''
+            sceneRestoredRef.current = (typeof sessionId === 'string' && sessionId !== '') || Boolean(bootScene?.skipSnapshot)
             settleReadyWaiters()
             setPhase('ready')
             if (savedScene !== null && !cancelled) {
@@ -2131,10 +2056,17 @@ const h = React.createElement
           handlerRef.current = null
           disposeSelection(viewerRef.current)
           profileToolRef.current?.dispose()
+          measurePreviewRef.current?.dispose()
           // B3: detach the u_time tick and forget per-layer shader entries before
           // the viewer goes away; the tilesets themselves are destroyed with it.
           releaseShaderTick()
           shaderEntriesRef.current.clear()
+          try {
+            imageryErrorUnsubRef.current?.()
+          } catch {
+            /* ignore */
+          }
+          imageryErrorUnsubRef.current = null
           // Drop the L3 overlay layers with the viewer; the queued removals are
           // no-ops if the scene is already gone.
           void overlayLayersRef.current?.dispose()
@@ -2152,6 +2084,31 @@ const h = React.createElement
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [])
 
+      // Register this mounted viewer so explicit open-with-scene calls can
+      // focus/reuse it idempotently or replace live 3D state in place.
+      React.useEffect(() => {
+        if (phase !== 'ready') return undefined
+        return initialSceneCoordinator.registerViewer({
+          getSessionId: () => sessionRef.current,
+          isIdempotentMatch: (signature) =>
+            signature !== '' && appliedInitSigRef.current === signature && isCleanRasterScene(),
+          apply: (normalized) => applyInitialScene(normalized),
+        })
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [phase])
+
+      // Apply updated serializable initialScene props when the tab stays mounted.
+      React.useEffect(() => {
+        if (phase !== 'ready' || initialScene === null || initialScene === undefined) return undefined
+        const normalized = normalizeInitialScene(initialScene, sessionRef.current)
+        if (!normalized.active) return undefined
+        if (appliedInitSigRef.current === normalized.signature && isCleanRasterScene()) return undefined
+        sceneRestoredRef.current = sceneRestoredRef.current || normalized.skipSnapshot
+        void applyInitialScene(normalized).catch(() => {})
+        return undefined
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [phase, initialScene])
+
       // A tab body can mount before its session id is known; restore once the
       // viewer is ready and the id arrives (the normal path restores inside the
       // init effect and leaves this no-op).
@@ -2161,8 +2118,16 @@ const h = React.createElement
         sceneRestoredRef.current = true
         let cancelled = false
         void (async () => {
+          const lateScene = initialSceneCoordinator.consumePending(sessionId)
+          if (lateScene?.active) {
+            await applyInitialScene(lateScene)
+            if (lateScene.skipSnapshot) return
+          }
           const snapshot = await loadSceneSnapshot(sessionId)
-          if (!cancelled && snapshot !== null) await restoreSceneSnapshot(snapshot)
+          if (!cancelled && snapshot !== null) {
+            if (lateScene?.view) snapshot.view = null
+            await restoreSceneSnapshot(snapshot)
+          }
         })().catch(() => {})
         return () => {
           cancelled = true
@@ -2201,6 +2166,13 @@ const h = React.createElement
         document.addEventListener('pointerdown', close, true)
         return () => document.removeEventListener('pointerdown', close, true)
       }, [openMenu])
+
+      // The recent-folder list is Host state, so fetch it when the menu opens rather
+      // than at panel start: a closed menu costs no request, an open one is current.
+      React.useEffect(() => {
+        if (openMenu === 'data' || showLayers) refreshRecentDirs()
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [openMenu, showLayers, meta?.directoriesUrl])
 
       React.useEffect(() => {
         if (phase !== 'ready') return undefined
@@ -2268,23 +2240,20 @@ const h = React.createElement
         const timer = setInterval(() => {
           const now = performance.now()
           const elapsed = now - last
-          // No render pass for two seconds (hidden panel, lost context, destroyed
-          // viewer) is IDLE, not 0 fps: the HUD shows a dash instead of a fake 0.
           const idle = lost || document.visibilityState === 'hidden' || now - lastFrameAt > 2000
           if (idle) {
-            frames = 0
-            last = now
-            ema = 0
+            frames = 0; last = now; ema = 0; fpsRef.current = null
             setFps((previous) => (previous === null ? previous : null))
             return
           }
           const instant = elapsed > 0 ? (frames * 1000) / elapsed : 0
-          frames = 0
-          last = now
+          frames = 0; last = now
           ema = ema === 0 ? instant : ema * 0.8 + instant * 0.2
           const value = Math.round(ema)
-          setFps((previous) => (previous === value ? previous : value))
-        }, 500)
+          fpsRef.current = value
+          if (sourcesRef.current?.settings?.showHud === false) return
+          setFps((previous) => (previous !== null && Math.abs(previous - value) < 2 ? previous : value))
+        }, 1000)
         return () => {
           clearInterval(timer)
           scene.postRender.removeEventListener(onFrame)
@@ -2293,28 +2262,19 @@ const h = React.createElement
         }
       }, [phase])
 
-      React.useEffect(() => {
-        if (!scan) return undefined
-        const onKey = (event) => {
-          if (event.key === 'Escape') setScan(null)
-        }
-        document.addEventListener('keydown', onKey)
-        return () => document.removeEventListener('keydown', onKey)
-      }, [scan])
+      useEscapeLayer(() => {
+        setScan(null)
+        return true
+      }, Boolean(scan))
 
       // A measure tool must never be a dead end: Esc leaves it (the on-screen
       // chip also offers an explicit 结束 button). Scoped to the three measure
       // modes so Esc keeps its "close the card, stay in identify mode" meaning.
       const measureMode = tool === 'distance' || tool === 'area' || tool === 'height' || tool === 'profile'
-      React.useEffect(() => {
-        if (!measureMode) return undefined
-        const onKey = (event) => {
-          if (event.key === 'Escape') finishMeasure()
-        }
-        document.addEventListener('keydown', onKey)
-        return () => document.removeEventListener('keydown', onKey)
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-      }, [measureMode])
+      useEscapeLayer(() => {
+        finishMeasure()
+        return true
+      }, measureMode)
 
       React.useEffect(() => {
         if (phase !== 'ready') return undefined
@@ -2325,6 +2285,7 @@ const h = React.createElement
         // value check that makes an idle scene cost zero React work.
         let lastKey = ''
         const timer = setInterval(() => {
+          if (sourcesRef.current?.settings?.showHud === false) return
           const next = collectStats()
           const key = next === null ? 'null' : JSON.stringify(next)
           if (key === lastKey) return
@@ -2341,11 +2302,12 @@ const h = React.createElement
         const viewer = viewerRef.current
         const Cesium = cesiumRef.current
         if (phase !== 'ready' || !viewer || !Cesium) return
-        viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString(resolvedDark ? '#05080f' : '#dde6f2')
+        const bareLight = !resolvedDark && !activeImageryId
+        viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString(bareLight ? '#dde6f2' : '#05080f')
         viewer.scene.globe.showGroundAtmosphere = resolvedDark
         if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = resolvedDark
         viewer.scene.requestRender?.()
-      }, [phase, resolvedDark])
+      }, [phase, resolvedDark, activeImageryId])
 
       const button = (label, onClick, active, extra, title) =>
         h(
@@ -2353,23 +2315,10 @@ const h = React.createElement
           { type: 'button', className: `mv-btn${active ? ' on' : ''}${extra ? ` ${extra}` : ''}`, onClick, title },
           label,
         )
-      const iconButton = (icon, title, onClick, active) =>
-        h(
-          'button',
-          {
-            type: 'button',
-            className: `mv-btn icon${active ? ' on' : ''}`,
-            title,
-            'aria-label': title,
-            'aria-pressed': active === undefined ? undefined : active,
-            onClick,
-          },
-          icon,
-        )
       const menu = (id, label, items, active) =>
         h(
           'div',
-          { key: id, className: 'mv-menu' },
+          { key: id, className: 'mv-menu mv-data-menu' },
           button(`${label} ▾`, () => setOpenMenu(openMenu === id ? null : id), active),
           openMenu === id ? h('div', { className: 'mv-menu-panel mv-glass' }, items) : null,
         )
@@ -2398,14 +2347,52 @@ const h = React.createElement
         showToast,
         t,
         shaderCompare: (layer, enabled) => shaderEngine.compare(layer, enabled),
+        getScene: () => ({ Cesium: cesiumRef.current, viewer: viewerRef.current }),
+        openLocal: pickLocal,
+        openRecent: openRecentDirectory,
+        openUrl: () => {
+          setOpenMenu(null)
+          setUrlBar(true)
+        },
+        pickLocalTiles,
       })
+      const swipe = useSwipe({
+        t,
+        showToast,
+        layers,
+        getLayers: () => layersRef.current,
+        overlays: sources?.rasterOverlays ?? [],
+        getCesium: () => cesiumRef.current,
+        getViewer: () => viewerRef.current,
+        getOverlayLayers: () => overlayLayersRef.current,
+      })
+
+      // Panel System 2.0: "对象" owns the detail surfaces that used to float over
+      // the canvas (drawn-vector editor, scene details). The rail decides when the
+      // tab appears; the viewer only says which object is current.
+      const objectPanel = vectorSelection
+        ? {
+            key: `vector:${vectorSelection.id ?? vectorSelection.feature?.id ?? vectorSelection.title ?? 'selection'}`,
+            node: h(VectorCard, {
+              embedded: true,
+              selection: vectorSelection,
+              onClose: () => vectorRef.current?.clearSelection(),
+              onChange: annotations.update,
+              onDelete: annotations.remove,
+              onExport: annotations.export,
+              onSendToChat: (feature, fallbackName) => vectorExport.sendFeature?.(feature, fallbackName),
+              t,
+            }),
+          }
+        : sceneDetails.isOpen
+          ? { key: 'scene-details', node: sceneDetails.element }
+          : null
 
       return h(
         'div',
         {
           ref: rootRef,
           className: `mv-root${docked ? ' mv-docked' : ''}`,
-          'data-mv-theme': themeMode === 'auto' ? undefined : themeMode,
           'data-mv-scheme': resolvedDark ? 'dark' : 'light',
           onDragOver: (event) => {
             if (!isVectorDrag(event.dataTransfer)) return
@@ -2438,7 +2425,7 @@ const h = React.createElement
         h(Compass, { key: 'compass', getViewer: () => viewerRef.current, t }),
         h(
           'div',
-          { key: 'top', className: 'mv-top' },
+          { key: 'top', className: `mv-top${openMenu ? ' menu-open' : ''}` },
           h(
             'div',
             { className: 'mv-brand mv-glass' },
@@ -2452,106 +2439,67 @@ const h = React.createElement
             menu(
               'data',
               t('btn.data'),
-              [
-                h(MenuItem, { key: 'local', onClick: pickLocal }, t('btn.openLocal')),
-                h(RecentDirsMenuItems, { key: 'recent', t, entries: recentDirs, onOpen: openRecentDirectory }),
-                agentOverlayCount > 0
-                  ? h(
-                      MenuItem,
-                      {
-                        key: 'clearAgent',
-                        onClick: () => {
-                          setOpenMenu(null)
-                          clearAgentOverlays('all')
-                          showToast(t('agent.clearedOverlays'))
-                        },
-                      },
-                      t('menu.clearAgent'),
-                    )
-                  : null,
-                h(
-                  MenuItem,
-                  {
-                    key: 'url',
-                    onClick: () => {
-                      setOpenMenu(null)
-                      setUrlBar((value) => !value)
-                    },
-                  },
-                  t('btn.openUrl'),
-                ),
-                h(
-                  MenuItem,
-                  {
-                    key: 'report',
-                    onClick: async () => {
-                      setOpenMenu(null)
-                      try {
-                        const value = await runCommand('report', { format: 'html' })
-                        showToast(t('toast.reportSaved', { path: value.path }))
-                      } catch (error) {
-                        showToast(t('toast.reportFailed', { message: message(error) }))
-                      }
-                    },
-                  },
-                  t('menu.report'),
-                ),
-                h('i', { key: 'sep', className: 'mv-sep', style: { width: 'auto', height: '.5px', margin: '4px 8px' } }),
-                h(
-                  MenuItem,
-                  {
-                    key: 'clear',
-                    onClick: () => {
-                      setOpenMenu(null)
-                      setToolMode(null)
-                      setPickInfo(null)
-                      setMeasureInfo(null)
-                    },
-                  },
-                  t('tool.clear'),
-                ),
-              ],
+              dataMenuItems({
+                h,
+                MenuItem,
+                t,
+                recentDirs,
+                recentUrls,
+                agentOverlayCount,
+                closeMenu: () => setOpenMenu(null),
+                onOpenLocal: pickLocal,
+                onOpenRecentDirectory: openRecentDirectory,
+                onOpenRecentUrl: openRecentUrl,
+                // Scoped to agent-created overlays only: the label now matches what
+                // the action really deletes (audit A2).
+                onClearAgent: () => {
+                  const stats = overlayStats(agentOverlayRef.current)
+                  clearAgentOverlays('all', { origin: 'agent' })
+                  showToast(t('agent.clearedOverlays', { n: stats.agentDraw + stats.agentMeasure }))
+                },
+                onToggleUrlBar: () => setUrlBar((value) => !value),
+              }),
             ),
             h('i', { key: 's1', className: 'mv-sep' }),
+            // Batch B1: four domain toggles (工具 / 图层 / 分析 / 视图). Their labels
+            // collapse to icons in a narrow dock; selection lives in the Tools card.
             h(ToolbarQuick, {
               t,
-              showLayers,
-              showTools,
-              onToggleLayers: () => updateSettings({ showLayers: !showLayers }),
-              onToggleTools: () => setShowTools((value) => !value),
-              button,
+              showLayers: activePanelTab === 'layers',
+              showTools: activePanelTab === 'tools',
+              showResult: activePanelTab === 'result',
+              onToggleLayers: () => {
+                if (!showLayers) updateSettings({ showLayers: true })
+                requestDock('layers')
+              },
+              onToggleTools: () => {
+                if (!showTools) setShowTools(true)
+                requestDock('tools')
+              },
+              onOpenResult: () => requestDock('result'),
             }),
-            iconButton(
-              h(HudIcon),
-              showHud ? t('btn.hudHide') : t('btn.hudShow'),
-              () => updateSettings({ showHud: !showHud }),
-              showHud,
+            menu(
+              'output',
+              t('btn.output'),
+              outputMenuItems({
+                h,
+                MenuItem,
+                t,
+                showHud,
+                fullscreen,
+                sessionId,
+                docked,
+                closeMenu: () => setOpenMenu(null),
+                onScreenshot: screenshot,
+                onReport: openSceneReport,
+                onToggleHud: () => updateSettings({ showHud: !showHud }),
+                onResetView: resetView,
+                onToggleFullscreen: toggleDomFullscreen,
+                onAskAgent: askAgent,
+                onOpenBeside: openBeside,
+              }),
             ),
-            iconButton(
-              h(ShaderIcon),
-              shaderOpen ? t('btn.shaderHide') : t('btn.shaderShow'),
-              () => setShaderOpen((value) => !value),
-              shaderOpen,
-            ),
-            // v1.7 P0: 指认 — click an object to read it (panel-only, no tool).
-            // Identify is now the default pointer behaviour, so no dedicated
-            // toolbar toggle is needed; measure/profile temporarily override it.
-            // Action buttons are icon-only with a tooltip/aria-label: in the docked
-            // narrow panel the text labels were what wrapped the toolbar onto a
-            // second row. The four dropdown menus keep their text labels because a
-            // bare icon does not tell the user what the menu contains.
-            iconButton(h(ScreenshotIcon), t('btn.screenshot'), screenshot),
-            sessionId ? iconButton(h(AskAgentIcon), t('btn.askAgent'), askAgent) : null,
-            iconButton(h(ResetIcon), t('btn.reset'), resetView),
-            // Only the main panel offers "open beside chat"; the docked tab is
-            // already beside the conversation.
-            docked ? null : button(t('btn.beside'), openBeside),
-            // Single fullscreen entry point for both mounts (DOM Fullscreen API).
-            // Expanding the sidebar is DSH's own feature, so the duplicate
-            // "maximize sidebar" action is gone.
-            iconButton(h(FullscreenIcon), fullscreen ? t('btn.fullscreenExit') : t('btn.fullscreenTitle'), toggleDomFullscreen, fullscreen),
-            h('i', { key: 's3', className: 'mv-sep' }),
-            h(ToolbarMenus, { t, themeMode, resolvedDark, openMenu, setOpenMenu, setTheme, setSettingsOpen }),
+            h(ToolbarSettings, { t, setSettingsOpen }),
           ),
         ),
         urlBar
@@ -2559,7 +2507,7 @@ const h = React.createElement
               key: 'urlbar',
               value: urlInput,
               placeholder: t('urlbar.placeholder'),
-              submitLabel: t('urlbar.submit'),
+              submitLabel: t('urlbar.submit'), closeLabel: t('btn.close'),
               onChange: setUrlInput,
               onSubmit: submitUrl,
               onClose: () => setUrlBar(false),
@@ -2586,6 +2534,10 @@ const h = React.createElement
               onCompare: workbench.compare,
               onResetLayer: workbench.resetLayer,
               onResetAll: workbench.resetAll,
+              onApplyAll: workbench.applyAll,
+              onLoadEntry: workbench.loadEntry,
+              onSyncEntry: workbench.syncEntryToAll,
+              onResetEntry: workbench.resetLayerFor,
             })
           : null,
         // v1.7 P0: 指认 card + corner brackets (panel-only) and the tour bar.
@@ -2598,22 +2550,40 @@ const h = React.createElement
           t,
           showToast,
           onMeasure: measureFromSelection,
-          onVisionCommit: (ground) => { getSelectionTool(viewerRef.current, { getCesium: () => cesiumRef.current, t, showToast })?.commitVision(ground); setShowTools(true) },
-          onVisionManual: () => setShowTools(true),
+          onVisionCommit: (ground) => { getSelectionTool(viewerRef.current, { getCesium: () => cesiumRef.current, t, showToast })?.commitVision(ground); workspace.openTool('select') },
+          onVisionManual: () => workspace.openTool('select'),
           onSelectArea: (card) => {
             const viewerNow = viewerRef.current
             if (!viewerNow || !card?.point) return
             const selectionTool = getSelectionTool(viewerNow, { getCesium: () => cesiumRef.current, t, showToast })
             selectionTool?.selectAreaAround?.({ lon: card.point.lon, lat: card.point.lat, radiusM: 15, height: card.point.surface_height_m ?? 0 })
-            setShowTools(true)
+            workspace.openTool('select')
           },
         }),
         tour.element,
-        sceneDetails.element,
+        swipe.element,
         h(RightStack, {
           t,
-          surfaceId, sessionId, docked,
+          surfaceId,
+          sessionId,
+          docked,
+          busy: Boolean(measureMode || tool === 'annotation'),
+          dockRequest,
+          objectPanel,
+          onActiveTab: setActivePanelTab,
+          openWindows: workspace.windows,
+          onSelectTool: workspace.selectTool,
+          onCloseToolWindow: workspace.closeTool,
+          onToggleMinimizeTool: workspace.toggleMinimize,
+          onToggleExpandTool: workspace.toggleExpand,
           analysis,
+          reportPreview,
+          onCloseReport: () => setReportPreview(null),
+          analysisHover: profileHover,
+          onAnalysisHover: (index) => {
+            setProfileHover(index)
+            profileEdit.setHover(index)
+          },
           onCloseAnalysis: () => clearAnalysis(),
           showLayers,
           showTools,
@@ -2622,6 +2592,7 @@ const h = React.createElement
             settings: sources?.settings ?? {},
             layers,
             annotations: { drawn_features: agentOverlayRef.current.drawnFeatures, measured_points: agentOverlayRef.current.measuredCount },
+            vectorExport,
             onCollapse: () => updateSettings({ showLayers: false }),
             onSelectTerrain: changeTerrain,
             onSelectImagery: changeImagery,
@@ -2642,29 +2613,96 @@ const h = React.createElement
             onOverlayOpacity: setOverlayOpacity,
             onOverlayVisible: setOverlayVisible,
             onOverlayMove: moveOverlay,
+            rasterFrames,
+            onSelectRasterFrame: (id, index) => {
+              void rasterFrameController.selectFrame(id, index)
+            },
             onImportVector: importVectorData,
-            onClearVector: () => clearAgentOverlays('all'),
+            onPickLocalTiles: () => workbench.pickLocalTiles({ withMeta: true }),
+            onOpenLocal: workbench.openLocal,
+            onOpenUrl: workbench.openUrl,
+            recentDirs,
+            onOpenRecent: workbench.openRecent,
+            // Vector-group ✕: one explicit confirmation that names the counts and
+            // the fact that local imports / hand-drawn features are included.
+            // Returns a third choice only when both kinds exist (audit A1).
+            onClearVector: () => {
+              const stats = overlayStats(agentOverlayRef.current)
+              const total = stats.draw + stats.measure
+              if (total === 0) return
+              void confirm({
+                title: t('confirm.clearVectorTitle'),
+                message: t('confirm.clearVectorMessage', { drawn: stats.draw, measured: stats.measure }),
+                detail:
+                  stats.importDraw + stats.userDraw > 0
+                    ? t('confirm.clearVectorIncludesUser', { user: stats.importDraw + stats.userDraw })
+                    : t('confirm.clearVectorUndo'),
+                confirmLabel: t('confirm.clearAll'),
+                cancelLabel: t('btn.cancel'),
+                secondaryLabel: stats.draw > 0 && stats.measure > 0 ? t('confirm.clearMeasureOnly') : '',
+                danger: true,
+              }).then((choice) => {
+                if (choice === true) {
+                  clearAgentOverlays('all')
+                  showToast(t('toast.vectorCleared'))
+                } else if (choice === 'secondary') {
+                  clearAgentOverlays('measure')
+                  showToast(t('toast.measureCleared'))
+                }
+              })
+            },
             agentOverlays: buildAgentOverlayList(agentOverlayRef.current),
+            overlayDetails: buildAgentOverlayDetails(agentOverlayRef.current),
+            overlayExtrusions: buildAgentOverlayExtrusions(agentOverlayRef.current),
+            onToggleOverlayExtrude: (overlayIndex) => annotations.toggleLayerExtrusion(overlayIndex),
+            onQuickAnnotate: () => {
+              setToolRequest((prev) => ({ id: 'annotation', seq: (prev?.seq ?? 0) + 1 }))
+            },
+            onSelectAgentFeature: (overlayIndex, featureIndex) => {
+              const command = agentOverlayRef.current.drawCommands[overlayIndex]
+              const feature = command?.geojson?.features?.[featureIndex]
+              if (command && feature) vectorRef.current?.selectByFeature?.(command, feature)
+            },
+            onFlyAgentFeature: (overlayIndex, featureIndex) => {
+              const feature = agentOverlayRef.current.drawCommands[overlayIndex]?.geojson?.features?.[featureIndex]
+              return flyToOverlayFeature(viewerRef.current, cesiumRef.current, feature)
+            },
+            onRemoveAgentFeature: (overlayIndex, featureIndex) => annotations.removeFeature(overlayIndex, featureIndex),
+            onFlyAgentOverlay: (kind, index) =>
+              flyToAgentOverlay(agentOverlayRef.current, viewerRef.current, cesiumRef.current, kind, index),
             onRemoveAgentOverlay: (kind, index) => {
               if (!removeAgentOverlay(agentOverlayRef.current, viewerRef.current, kind, index)) return
               syncAgentOverlayCount()
               markSceneDirty()
+              saveSceneSnapshot(true)
             },
             onShowSceneDetails: sceneDetails.open,
+            swipeState: swipe.state,
+            onSwipeLayer: swipe.toggle3d,
+            onOverlaySwipe: swipe.toggleRaster,
           },
           toolsPanel: {
             tool,
             analysis,
             shaderActive,
+            openRequest: toolRequest,
             onCollapse: () => setShowTools(false),
             onStartTool: (mode) => setToolMode(mode),
-            onClearMeasure: clearMeasure,
-            onStartProfile: () => profileTool.start(),
+            onClearMeasure: clearAllMeasurements,
+            onStartProfile: (options) => profileTool.start(options),
+            onStartAnnotation: annotationTool.start,
+            onAdoptParse: annotations.adoptCollection,
             onClearAnalysis: () => clearAnalysis(),
+            onOpenEffect: () => setShaderOpen(true),
             onOpenShader: () => setShaderOpen(true),
+            onResetAllShaders: workbench.resetAll,
             getCesium: () => cesiumRef.current,
             getViewer: () => viewerRef.current,
             getLayers: () => layersRef.current,
+            getMeta: () => metaRef.current,
+            layers,
+            swipe,
+            renderSnapshot,
             // Camera bookmarks: panel-managed list, storage in localStorage.
             getCurrentView: () => currentSceneSnapshot()?.view ?? null,
             onFlyView: (view) => flyToBookmark(viewerRef.current, cesiumRef.current, view),
@@ -2684,10 +2722,13 @@ const h = React.createElement
               const removed = removeAgentOverlayRows(agentOverlayRef.current, viewerRef.current, rows)
               syncAgentOverlayCount()
               markSceneDirty()
+              saveSceneSnapshot(true)
               return removed + (manual ? 1 : 0)
             },
-            onAskAgent: askAgent,
             onAskSelection: (options) => askAgentService.askSelection(options),
+            onParseSelection: () => {
+              setToolRequest((prev) => ({ id: 'parse', aoiSeq: (prev?.aoiSeq ?? 0) + 1, seq: (prev?.seq ?? 0) + 1 }))
+            },
             onVisionSelect: () => { selectionApiRef.current?.requestVision?.(); setToolMode(null); setShowTools(false) },
           },
         }),
@@ -2752,76 +2793,30 @@ const h = React.createElement
                   className: 'mv-measure-end',
                   title: measureMode ? t('measure.endHint') : t('tool.clear'),
                   'aria-label': measureMode ? t('measure.endHint') : t('tool.clear'),
-                  onClick: () => (measureMode ? finishMeasure() : clearMeasure()),
+                  onClick: () => (measureMode ? finishMeasure() : clearAllMeasurements()),
                 },
                 measureMode ? t('measure.end') : t('tool.clear'),
               ),
             )
           : null,
-        h(VectorCard, { key: 'vector-selection', selection: vectorSelection, onClose: () => vectorRef.current?.clearSelection(), t }),
-        pickInfo && !vectorSelection
-          ? h(
-              'div',
-              { key: 'pick', className: 'mv-pick mv-glass' },
-              h(
-                'header',
-                null,
-                h('span', null, pickInfo.title),
-                h(
-                  'button',
-                  { type: 'button', className: 'mv-icon-btn', onClick: () => setPickInfo(null), title: t('btn.close') },
-                  '✕',
-                ),
-              ),
-              h(
-                'table',
-                null,
-                h(
-                  'tbody',
-                  null,
-                  pickInfo.rows.map(([name, value]) => h('tr', { key: name }, h('td', null, name), h('td', null, value))),
-                ),
-              ),
-            )
+        // aria-live: screen readers announce scene feedback without stealing focus.
+        toast
+          ? h('div', { key: 'toast', className: 'mv-toast', role: 'status', 'aria-live': 'polite' }, toast)
           : null,
-        toast ? h('div', { key: 'toast', className: 'mv-toast' }, toast) : null,
+        // Shared destructive-action confirmation (focus trap, Esc = cancel).
+        confirmDialog,
         scan
-          ? h(
-              'div',
-              { key: 'scan', className: 'mv-modal', onPointerDown: (event) => event.target === event.currentTarget && setScan(null) },
-              h(
-                'div',
-                { className: 'mv-dialog' },
-                h(
-                  'header',
-                  null,
-                  h('b', null, t('layers.title')),
-                  h('span', { className: 'path', style: { fontWeight: 400, color: 'var(--mv-dim)' } }, scan.dir),
-                  h('button', { type: 'button', className: 'mv-icon-btn', onClick: () => setScan(null), title: t('btn.close') }, '✕'),
-                ),
-                h(
-                  'div',
-                  { className: 'body' },
-                  scan.items.map((item) =>
-                    h(
-                      'button',
-                      {
-                        key: item.url,
-                        type: 'button',
-                        className: 'mv-cta',
-                        style: { textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '2px' },
-                        onClick: () =>
-                          addTileset(item.url, item.name.split(/[\\/]/).filter(Boolean).slice(-2).join('/'), {
-                            kind: 'local',
-                            path: joinLocalPath(scan.dir, item.name),
-                          }),
-                      },
-                      h('span', null, item.name),
-                    ),
-                  ),
-                ),
-              ),
-            )
+          ? h(ScanDialog, {
+              key: 'scan',
+              scan,
+              t,
+              onClose: () => setScan(null),
+              onSelect: (item) =>
+                addTileset(item.url, item.name.split(/[\\/]/).filter(Boolean).slice(-2).join('/'), {
+                  kind: 'local',
+                  path: net.joinLocalPath(scan.dir, item.name),
+                }),
+            })
           : null,
         health
           ? h(HealthDialog, {
@@ -2855,6 +2850,8 @@ const h = React.createElement
               onPickLocal: pickLocalTiles,
               onSave: saveSources,
               onClose: () => setSettingsOpen(false),
+              askConfirm: confirm,
+              notify: showToast,
             })
           : null,
         accessRequest

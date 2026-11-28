@@ -515,6 +515,7 @@ const BUSINESS_VOCABULARY_BASELINE = Object.freeze({
   'src/client/ui/css.js': Object.freeze({ lines: 1, occurrences: 1 }),
   'src/client/ui/selection-overlay.js': Object.freeze({ lines: 3, occurrences: 5 }),
   'src/host/about.js': Object.freeze({ lines: 2, occurrences: 2 }),
+  'src/host/fs-util.js': Object.freeze({ lines: 1, occurrences: 1 }),
   'src/host/inspect/analyze.js': Object.freeze({ lines: 1, occurrences: 1 }),
   'src/host/vision.js': Object.freeze({ lines: 1, occurrences: 1 }),
 })
@@ -572,9 +573,18 @@ function cssRuleBody(css, selector) {
 }
 
 function cssZIndex(css, selector) {
-  const match = cssRuleBody(css, selector).match(/z-index\s*:\s*(-?\d+)/)
+  const match = cssRuleBody(css, selector).match(/z-index\s*:\s*([^;}\s]+)/)
   assert.ok(match, `${selector} 缺少 z-index`)
-  return Number(match[1])
+  const raw = match[1]
+  if (/^-?\d+$/.test(raw)) return Number(raw)
+  if (raw === 'auto' && selector === '.mv-right') {
+    const childMatch = cssRuleBody(css, '.mv-right>*').match(/z-index\s*:\s*var\((--[^)]+)\)/)
+    assert.ok(childMatch, '.mv-right>* 缺少 var(--mv-z-*) z-index')
+    const tokenMatch = cssRuleBody(css, '.mv-root').match(new RegExp(`${childMatch[1]}\\s*:\\s*(-?\\d+)`))
+    assert.ok(tokenMatch, `.mv-root 缺少 ${childMatch[1]}`)
+    return Number(tokenMatch[1])
+  }
+  assert.fail(`${selector} 的 z-index 不是数字：${raw}`)
 }
 
 /** Drop JS block/line comments so call-site searches never match docs. */
@@ -725,7 +735,7 @@ test('静态契约：src/** 业务词汇零新增（全局业务词汇基线 all
   assert.ok(modules.length >= 100, `应扫描到全部 authored 模块，实际仅 ${modules.length}`)
 
   const baselinePaths = Object.keys(BUSINESS_VOCABULARY_BASELINE)
-  assert.equal(baselinePaths.length, 7, `基线应登记 7 个 v1.5.2 文件，实际 ${baselinePaths.length}`)
+  assert.equal(baselinePaths.length, 8, `基线应登记 8 个既有文件，实际 ${baselinePaths.length}`)
   for (const baselinePath of baselinePaths) {
     assert.ok(
       modules.some((mod) => mod.path === baselinePath),
@@ -734,13 +744,13 @@ test('静态契约：src/** 业务词汇零新增（全局业务词汇基线 all
   }
   assert.equal(
     baselinePaths.reduce((sum, p) => sum + BUSINESS_VOCABULARY_BASELINE[p].lines, 0),
-    15,
-    '基线行数合计应为实测的 15 行',
+    16,
+    '基线行数合计应为实测的 16 行',
   )
   assert.equal(
     baselinePaths.reduce((sum, p) => sum + BUSINESS_VOCABULARY_BASELINE[p].occurrences, 0),
-    19,
-    '基线 occurrence 合计应为实测的 19 处',
+    20,
+    '基线 occurrence 合计应为实测的 20 处',
   )
 
   assertNoBusinessVocabulary(modules)

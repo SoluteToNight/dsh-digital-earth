@@ -86,7 +86,7 @@ test('normalizeAnalyzeRequest：导出、五动作枚举、返回对象只有 ar
 
   const profile = normalizeAnalyzeRequest(profileBase())
   assert.deepEqual(Object.keys(profile), ['args'])
-  assert.deepEqual(profile.args, { action: 'profile', from: [116.39, 39.9], to: [116.5, 40.0], samples: 32 })
+  assert.deepEqual(profile.args, { action: 'profile', from: [116.39, 39.9], to: [116.5, 40.0] })
 
   const flood = argsFor(floodBase())
   assert.deepEqual(Object.keys(flood).sort(), ['action', 'grid', 'region', 'water_height'])
@@ -97,13 +97,13 @@ test('normalizeAnalyzeRequest：导出、五动作枚举、返回对象只有 ar
   assert.deepEqual(argsFor({ action: 'clear' }), { action: 'clear' })
 })
 
-test('normalizeAnalyzeRequest：profile 默认 samples=32、范围 8..64、layer 去空白', () => {
-  assert.equal(argsFor(profileBase()).samples, 32)
+test('normalizeAnalyzeRequest：profile 默认省略 samples 触发自适应、范围 8..512、layer 去空白', () => {
+  assert.equal(argsFor(profileBase()).samples, undefined)
   assert.equal(argsFor({ ...profileBase(), layer: '  Tiles A  ' }).layer, 'Tiles A')
-  for (const samples of [8, 32, 64]) assert.equal(argsFor({ ...profileBase(), samples }).samples, samples)
+  for (const samples of [8, 128, 512]) assert.equal(argsFor({ ...profileBase(), samples }).samples, samples)
 
-  rejectsAnalyze({ ...profileBase(), samples: 7 }, /"samples" 7 is outside 8\.\.64/)
-  rejectsAnalyze({ ...profileBase(), samples: 65 }, /"samples" 65 is outside 8\.\.64/)
+  rejectsAnalyze({ ...profileBase(), samples: 7 }, /"samples" 7 is outside 8\.\.512/)
+  rejectsAnalyze({ ...profileBase(), samples: 513 }, /"samples" 513 is outside 8\.\.512/)
   rejectsAnalyze({ ...profileBase(), samples: 8.5 }, /"samples" must be an integer/)
   rejectsAnalyze({ ...profileBase(), samples: '32' }, /"samples" must be an integer/)
   rejectsAnalyze({ ...profileBase(), samples: null }, /"samples" must be an integer/)
@@ -403,7 +403,7 @@ test('系统提示词：≤1600 字符、六工具名、analyze 一句，且不�
   assert.match(prompt, /Six tools drive it/)
   // The action lists must match the shipped contract: report is a real earth_scene
   // action and skyline/clip are real earth_analyze actions (D-16).
-  assert.match(prompt, /earth_scene actions: status, list, load, remove, visible, basemap, terrain, fly, reset, pick, inspect, report\./)
+  assert.match(prompt, /earth_scene actions: status, list, load, remove, visible, basemap, terrain, fly, reset, pick, inspect, report, frame\./)
   assert.match(prompt, /earth_analyze runs one analysis at a time \(profile, flood, sunlight, clip or skyline\); clear removes it; it needs loaded height data and reports its height source plus warnings./)
   // B1 语义保留。
   assert.match(prompt, /pass the absolute path directly to earth_scene load\/inspect/)
@@ -419,12 +419,12 @@ test('系统提示词：≤1600 字符、六工具名、analyze 一句，且不�
   assert.doesNotMatch(prompt, /必须先|强制先/)
 })
 
-test('earth_scene 契约：12 个 action（含 report），模型面不出现 authorize/skyline', () => {
+test('earth_scene 契约：13 个 action（含 report/frame），模型面不出现 authorize/skyline', () => {
   const scene = block(sceneSource, 'const SCENE_ACTIONS = {', '\n}')
   const names = [...scene.matchAll(/^  ([a-z]+): \[/gm)].map((match) => match[1])
-  assert.equal(names.length, 12)
+  assert.equal(names.length, 13)
   assert.deepEqual(names, [
-    'status', 'list', 'load', 'remove', 'visible', 'basemap', 'terrain', 'fly', 'reset', 'pick', 'inspect', 'report',
+    'status', 'list', 'load', 'remove', 'visible', 'basemap', 'terrain', 'fly', 'reset', 'pick', 'inspect', 'report', 'frame',
   ])
   assert.doesNotMatch(scene, /authorize|skyline/)
   assert.match(host, /const SCENE_ACTION_NAMES = Object\.keys\(SCENE_ACTIONS\)/)
@@ -480,8 +480,17 @@ test('client analyze 桥分支：先于就绪守卫，失败强制带 next:，cl
     const tail = sourcePolicySource.slice(match.index, match.index + 600)
     assert.match(tail, /next:/, `缺少 next: 的分析错误：${tail.slice(0, 120)}`)
   }
-  assert.match(command, /\/\/ Single active analysis: the new result replaces the previous one\./)
-  assert.match(command, /clearAnalysis\(\)/)
+  // A8: the dispatcher must not clear up-front — each analyze* body clears only
+  // after its own validation/sampling passed, so a failed run keeps the old result.
+  assert.match(command, /A8: each analyze\* body clears the old result after its own validation and/)
+  const beforeSampler = command.slice(0, command.indexOf('const sampler = createHeightService'))
+  const clearBranch = beforeSampler.slice(
+    beforeSampler.indexOf("if (operation === 'clear')"),
+    beforeSampler.indexOf("return { operation: 'clear', layer: null, cleared }"),
+  )
+  assert.match(clearBranch, /const cleared = clearAnalysis\(\)/)
+  // 除 clear 分支外，采样之前不得出现任何 clearAnalysis()。
+  assert.doesNotMatch(beforeSampler.replace(clearBranch, ''), /clearAnalysis\(\)/)
   assert.match(command, /const sampler = createHeightService\(\{ Cesium, viewer, layer \}\)/)
   assert.match(command, /if \(operation === 'profile'\) result = await analyzeProfile\(Cesium, viewer, layer, args, sampler\)/)
   assert.match(command, /else if \(operation === 'flood'\) result = await analyzeFlood\(Cesium, viewer, layer, args, sampler\)/)
@@ -515,33 +524,35 @@ test('client 高程采样：可见 3D Tiles getHeight 优先（同步/Promise）
   assert.match(core, /catch \{\n\s+\/\* no terrain provider: leave the sample empty \*\//)
 })
 
-test('client profile 引擎：samples 8..64 默认 32、测地线采样、≥2 有效点、stats/色带/起终点实体', () => {
+test('client profile 引擎：samples 自适应/8..512、测地线批量采样与加密、≥2 有效点、stats/色带/起终点实体', () => {
   const profile = block(client, 'const analyzeProfile = async', 'const analyzeFlood = async')
   assert.match(profile, /const from = analysisLonLat\(args\.from\)/)
   assert.match(profile, /const to = analysisLonLat\(args\.to\)/)
   // 非法坐标在面板侧也拒绝一次（Host 已校验，这里是纵深防御）。
   assert.match(profile, /`from`\/`to` must be \[lon, lat\] pairs/)
-  assert.match(profile, /analysisInteger\(args\.samples, 32, 8, 64\)/)
+  assert.match(profile, /analysisInteger\(args\.samples, 128, 8, PROFILE_MAX_SAMPLES\)/)
+  assert.match(profile, /autoProfileSamples\(length\)/)
+  assert.match(profile, /sampleProfileEntries\(\{/)
   assert.match(profile, /new Cesium\.EllipsoidGeodesic\(/)
   assert.match(profile, /geodesic\.interpolateUsingFraction\(fraction/)
   assert.match(profile, /if \(withData < ANALYSIS_MIN_SAMPLES\)/)
   // v1.5.2: one explicit source per run (tiles or terrain), no silent fall-back.
   assert.match(profile, /const heightMode = args\.source === 'terrain' \? 'terrain' : 'tiles'/)
-  assert.match(profile, /sampler\.sample\(carto, \{ mode: heightMode \}\)/)
+  assert.match(client, /sampler\.sampleMany\(initialProbes, \{ mode: heightMode \}\)/)
   assert.match(profile, /\[no_height_data\]/)
   assert.match(profile, /3DGS 不提供表面高程/)
   for (const field of ['min_height', 'max_height', 'relief_m', 'gain_m', 'loss_m']) {
     assert.match(profile, new RegExp(`${field}: analysisRound`))
   }
   // 数据缺口跳过，不跨缺口臆造起伏。
-  assert.match(profile, /if \(point\.height_m === null\) continue/)
+  assert.match(profile, /if \(left\.height_m === null \|\| right\.height_m === null\) continue/)
   assert.match(profile, /id: `profile-line-\$\{index\}`/)
   assert.match(profile, /marker\('profile-start'/)
   assert.match(profile, /marker\('profile-end'/)
   assert.match(profile, /analysisColorAt\(Cesium/)
   // 结果字段与契约一致，且驱动分析卡。
   assert.match(profile, /operation: 'profile'/)
-  assert.match(profile, /from,\n\s+to,\n\s+samples,/)
+  assert.match(profile, /from,\n\s+to,\n\s+samples: points\.length,/)
   assert.match(profile, /length_m: analysisRound\(length, 1\)/)
   assert.match(profile, /points,/)
   assert.match(profile, /setAnalysis\(\{ operation: 'profile'/)
@@ -612,11 +623,14 @@ test('client sunlight 引擎：光照/阴影/时钟/3D Tiles ShadowMode，并保
   assert.match(sunlight, /setAnalysis\(\{ operation: 'sunlight'/)
 
   const restore = block(client, 'const restoreAnalysisScene = () => {', '\n      }')
-  assert.match(restore, /viewer\.scene\.globe\.enableLighting = restore\.enableLighting/)
-  assert.match(restore, /viewer\.scene\.shadowMap\.enabled = restore\.shadowMapEnabled/)
-  assert.match(restore, /viewer\.clock\.currentTime = restore\.currentTime/)
-  assert.match(restore, /layer\.tileset\.shadows = saved\.shadows/)
+  assert.match(restore, /applyAnalysisRestore\(viewer, layersRef\.current, restore\)/)
   assert.match(restore, /analysisRef\.current\.restore = null/)
+  // v1.6.1: the replay itself lives in analysis/restore.js (engine line budget).
+  const restoreModule = readRepoFile('src/client/analysis/restore.js')
+  assert.match(restoreModule, /viewer\.scene\.globe\.enableLighting = restore\.enableLighting/)
+  assert.match(restoreModule, /viewer\.scene\.shadowMap\.enabled = restore\.shadowMapEnabled/)
+  assert.match(restoreModule, /viewer\.clock\.currentTime = restore\.currentTime/)
+  assert.match(restoreModule, /layer\.tileset\.shadows = saved\.shadows/)
 
   // 太阳角度基于 Cesium 星历，并对 1.147 的法向量 API 做了正确适配。
   const sun = block(client, 'const analysisSunAngles =', 'const analysisObserver')
@@ -686,20 +700,30 @@ test('client toolview：六个地球工具行（含 earth_analyze/earth_shader�
 test('client 分析卡与布局：右上方浮动卡、SVG 剖面、折叠/关闭、≤300px、窄屏与截图隐藏', () => {
   // analysisMetric 定义在 card region 内、图表函数之前，单独断言。
   assert.match(client, /const analysisMetric = \(value, digits = 1\) =>/)
-  const card = block(client, 'function AnalysisProfileChart', '//#endregion analysis card')
-  assert.match(card, /function AnalysisProfileChart\(\{ points, t \}\)/)
-  assert.match(card, /viewBox: `0 0 \$\{width\} \$\{height\}`/)
-  assert.match(card, /h\('polyline'/)
+  const card = block(client, 'function AnalysisCard', '//#endregion analysis card')
+  // F5: the chart moved to ui/profile-chart.js to keep cards.js inside budget.
+  const chart = readRepoFile('src/client/ui/profile-chart.js')
+  assert.match(chart, /function AnalysisProfileChart\(\{ points, t, hoverIndex = null, onHover \}\)/)
+  assert.match(chart, /viewBox: `0 0 \$\{width\} \$\{height\}`/)
+  assert.match(chart, /h\('polyline'/)
   // 数据缺口分段绘制，不把缺口连成直线。
-  assert.match(card, /segments\.push\(current\.join\(' '\)\)/)
-  assert.match(card, /className: 'mv-card mv-analysis'/)
+  assert.match(chart, /segments\.push\(current\.join\(' '\)\)/)
+  // F5：图表悬停换算成样本序号，地面读数由同一个序号驱动。
+  assert.match(chart, /nearestProfileIndex\(points,/)
+  assert.match(chart, /onPointerMove,/)
+  assert.match(card, /className: `mv-card mv-analysis \$\{floating\.className\}\$\{embedded \? ' in-dock' : ''\}`/)
   assert.match(card, /role: 'region'/)
   assert.match(card, /analysis\.title\.\$\{operation\}/)
   assert.match(card, /t\('analysis\.close'\)/)
   assert.match(card, /'aria-expanded': open/)
   assert.match(card, /t\('analysis\.collapse'\)/)
   assert.match(card, /t\('analysis\.expand'\)/)
-  assert.match(card, /function AnalysisCard\(\{ state, t, onClose \}\)/)
+  assert.match(
+    card,
+    /function AnalysisCard\(\{ state, t, onClose, hoverIndex = null, onHover, onStartProfile, embedded = false, forceFloat = false, onFloatingChange \}\)/,
+  )
+  // v1.6.2 Batch D：嵌入右栏页签时不再自带浮窗外壳/标题栏（CSS 隐藏），
+  // 但仍保留浮动逃生口所需的 props。
 
   // 右栈与 300px 宽度上限（右栈样式块跨过图层卡样式，到分析卡提示行为止）。
   const layout = block(client, '.mv-right{', '.mv-analysis .hint{')
@@ -715,14 +739,18 @@ test('client 分析卡与布局：右上方浮动卡、SVG 剖面、折叠/关�
   assert.match(narrow, /\.mv-root\.mv-docked \.mv-right \.mv-analysis\{max-width:100%\}/)
   assert.match(narrow, /\.mv-root\.mv-docked \.mv-right \.mv-layers\{position:static;top:auto;right:auto;width:100%;max-height:none\}/)
 
-  // 截图干净模式隐藏分析卡（与 HUD/工具栏一致）。
-  assert.match(client, /\.mv-root\.mv-capturing[^{]*\.mv-analysis/)
-  assert.match(client, /\.mv-root\.mv-capturing[^{]*\.mv-right/)
+  // v1.6.2 截图契约 A：位图只来自 canvas，不再有 mv-capturing 隐藏列表。
+  assert.doesNotMatch(client, /mv-capturing/)
 
   // 面板把分析卡挂在右栈，关闭按钮走 clearAnalysis；右栈已抽成 ui/right-stack.js。
   const stack = readRepoFile('src/client/ui/right-stack.js')
-  assert.match(stack, /className: 'mv-right'/)
-  assert.match(stack, /h\(AnalysisCard, \{ key: 'analysis', state: analysis, t, onClose: onCloseAnalysis \}\)/)
+  const rail = readRepoFile('src/client/ui/panel-rail.js')
+  assert.match(stack, /import \{ PanelRail \} from '\.\/panel-rail\.js'/)
+  assert.match(rail, /className: `mv-right mv-dock mv-glass/)
+  assert.match(
+    stack,
+    /h\(AnalysisCard,\s*\{[\s\S]*?key:\s*'result',\s*state:\s*analysis,\s*t,\s*onClose:\s*onCloseAnalysis,\s*hoverIndex:\s*analysisHover,\s*onHover:\s*onAnalysisHover/,
+  )
 })
 
 test('client i18n：analysis.* 49 个键中英对齐，关键文案都在', () => {

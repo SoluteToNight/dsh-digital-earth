@@ -1,3 +1,4 @@
+import { annotationFeatureId } from './annotation-model.js'
 import { createVectorLabels } from './vector-labels.js'
 import { segmentDistance, styleVectorOptions, vectorLineMaterial } from './vector-style.js'
 
@@ -13,31 +14,42 @@ export function createVectorInteraction({ Cesium, viewer, root, getTool, onSelec
   let disposed = false
   const valueOf = (property) => property?.getValue ? property.getValue(viewer.clock.currentTime) : property
   const groupOf = (picked) => entries.get(picked?.id ?? picked?.primitive?.id)?.group ?? null
-  const enabled = () => !moving && (!getTool() || getTool() === 'pick')
+  const enabled = () => !moving && (!getTool() || getTool() === 'pick' || getTool() === 'identify')
   const labels = createVectorLabels({ Cesium, viewer, root, onHover: setHover, onSelect: select, isInteractive: enabled })
+
+  function applyEntityState(entity, group) {
+    const entry = entries.get(entity)
+    if (!entry) return
+    const active = group === selected || group === hovered
+    for (const [graphic, property, original] of entry.originals) graphic[property] = original
+    if (!active) return
+    if (entity.polyline) {
+      const isSelected = group === selected
+      entity.polyline.width = valueOf(entry.width) + (isSelected ? 2.5 : 1.5)
+      const material = entry.options.polyline.material
+      if (material instanceof Cesium.PolylineOutlineMaterialProperty) {
+        const color = Cesium.Color.lerp(valueOf(material.color), Cesium.Color.WHITE, isSelected ? 0.4 : 0.2, new Cesium.Color())
+        entity.polyline.material = vectorLineMaterial(Cesium, color, isSelected ? 1.75 : 1.5)
+      }
+    }
+    if (entity.point) entity.point.pixelSize = 11
+    for (const kind of ['polygon', 'rectangle']) {
+      const graphic = entity[kind]
+      const color = entry.options[kind]?.material
+      if (graphic && color instanceof Cesium.Color) graphic.material = color.withAlpha(group === selected ? 0.3 : 0.23)
+    }
+  }
 
   function applyState(group) {
     if (!group) return
-    const active = group === selected || group === hovered
-    for (const entity of groups.get(group)?.entities ?? []) {
-      const entry = entries.get(entity)
-      for (const [graphic, property, original] of entry.originals) graphic[property] = original
-      if (!active) continue
-      if (entity.polyline) {
-        const isSelected = group === selected
-        entity.polyline.width = valueOf(entry.width) + (isSelected ? 2.5 : 1.5)
-        const material = entry.options.polyline.material
-        if (material instanceof Cesium.PolylineOutlineMaterialProperty) {
-          const color = Cesium.Color.lerp(valueOf(material.color), Cesium.Color.WHITE, isSelected ? 0.4 : 0.2, new Cesium.Color())
-          entity.polyline.material = vectorLineMaterial(Cesium, color, isSelected ? 1.75 : 1.5)
-        }
-      }
-      if (entity.point) entity.point.pixelSize = 11
-      for (const kind of ['polygon', 'rectangle']) {
-        const graphic = entity[kind]
-        const color = entry.options[kind]?.material
-        if (graphic && color instanceof Cesium.Color) graphic.material = color.withAlpha(group === selected ? 0.3 : 0.23)
-      }
+    const record = groups.get(group)
+    if (!record || record.descriptor?.staticStyle === true) return
+    if (group !== selected && record.entities.size > 24) return
+    viewer.entities?.suspendEvents?.()
+    try {
+      for (const entity of record.entities) applyEntityState(entity, group)
+    } finally {
+      viewer.entities?.resumeEvents?.()
     }
   }
 
@@ -53,8 +65,8 @@ export function createVectorInteraction({ Cesium, viewer, root, getTool, onSelec
     viewer.scene.requestRender()
   }
 
-  function select(group) {
-    if (disposed || group && !enabled()) return false
+  function select(group, force = false) {
+    if (disposed || (group && !force && !enabled())) return false
     const previous = selected
     selected = group
     applyState(previous)
@@ -167,9 +179,9 @@ export function createVectorInteraction({ Cesium, viewer, root, getTool, onSelec
     if (entity.point) originals.push([entity.point, 'pixelSize', entity.point.pixelSize])
     for (const kind of ['polygon', 'rectangle']) if (entity[kind]) originals.push([entity[kind], 'material', entity[kind].material])
     entries.set(entity, { group, options: styled, originals, width: entity.polyline?.width })
-    labels.add(entity, styled, group)
+    labels.add(entity, styled, group, descriptor)
     labels.setState(hovered, selected)
-    applyState(group)
+    if (!descriptor?.staticStyle && (group === selected || group === hovered)) applyEntityState(entity, group)
     viewer.scene.requestRender()
     return entity
   }
@@ -181,6 +193,30 @@ export function createVectorInteraction({ Cesium, viewer, root, getTool, onSelec
       return select(hit(position))
     },
     clearSelection() { leave(); select(null) },
+    selectByFeature(command, matchFeature) {
+      if (!command || !matchFeature) return false
+      const targetId = annotationFeatureId(matchFeature)
+      const targetName = matchFeature.properties?.name ?? null
+      const targetKind = matchFeature.properties?.kind ?? null
+      const targetGeometry = targetId === '' ? JSON.stringify(matchFeature.geometry ?? null) : null
+      for (const [group, record] of groups) {
+        const desc = record?.descriptor
+        if (!desc || desc.command !== command) continue
+        const candidate = desc.feature
+        if (!candidate) continue
+        if (candidate === matchFeature) return select(group, true)
+        if (targetId !== '' && annotationFeatureId(candidate) === targetId) return select(group, true)
+        if (
+          targetId === '' &&
+          (candidate.properties?.name ?? null) === targetName &&
+          (candidate.properties?.kind ?? null) === targetKind &&
+          JSON.stringify(candidate.geometry ?? null) === targetGeometry
+        ) {
+          return select(group, true)
+        }
+      }
+      return false
+    },
     refresh(descriptor) {
       const record = groups.get(descriptor.group)
       if (!record) return

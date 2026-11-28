@@ -7,15 +7,15 @@ import { extname, resolve, sep } from 'node:path'
 import { promises as fs } from 'node:fs'
 import { Readable, pipeline } from 'node:stream'
 import { ABOUT } from './about.js'
-import { API, BRIDGE_ROUTE, CAPTURE_ROUTE, CESIUM_DIR, CESIUM_ROUTE, DIRECTORIES_ROUTE, EXPORT_ROUTE, FILES_ROUTE, INJECT_ROUTE, INSPECT_ROUTE, MAX_REMOTE_QUERY, PANEL_HEADER, REMOTE_PROXY_MAX_BYTES, REMOTE_PROXY_TIMEOUT_MS, REMOTE_ROUTE, REPORT_ROUTE, SCENE_ROUTE, SOURCES_ROUTE, TILE_EXTENSIONS, TILES_ROUTE, TOKEN } from './constants.js'
+import { API, BRIDGE_ROUTE, CAPTURE_ROUTE, CESIUM_DIR, CESIUM_ROUTE, DIRECTORIES_ROUTE, EXPORT_ROUTE, EXPORT_VECTOR_CHAT_ROUTE, EXPORT_VECTOR_ROUTE, FILES_ROUTE, INJECT_ROUTE, INSPECT_ROUTE, MAX_REMOTE_QUERY, PANEL_HEADER, REMOTE_PROXY_MAX_BYTES, REMOTE_PROXY_TIMEOUT_MS, REMOTE_ROUTE, REPORT_ROUTE, SCENE_ROUTE, SOURCES_ROUTE, TILE_EXTENSIONS, TILES_ROUTE, TOKEN } from './constants.js'
 import { blockedHostAsync, decodeSegment, fromB64, isFilesystemRoot, isSafeOpenedDirectory, isUncPath, realPathOr, segments, toB64 } from './paths.js'
 import { authorizeAllowedDirectory, isAllowedDirectoryRoot } from './local-resolve.js'
 import { bridgeHandler } from './bridge.js'
 import { captureHandler, capturesHandler, reportHandler } from './storage.js'
-import { evidenceExportHandler } from './export.js'
+import { evidenceExportHandler, vectorChatHandler, vectorExportHandler } from './export.js'
 import { directoriesHandler } from './directories.js'
 import { injectHandler } from './inject.js'
-import { createVisionHandler } from './vision.js'
+import { createVisionBatchHandler, createVisionHandler } from './vision.js'
 import { createSelectionQuestionHandler } from './selection-question.js'
 import { inspectHandler } from './inspect/handler.js'
 import { requestPath, requestQuery, sendJson, sendText, serveFile, subPath } from './http.js'
@@ -66,11 +66,17 @@ function metaHandler(req, res) {
     // "Ask Agent" pushes a bounded scene summary into the live conversation.
     injectUrl: `${INJECT_ROUTE}/${TOKEN}`,
     visionUrl: `${API}/vision/${TOKEN}`,
+    // F6: page-only batch parse of one screenshot into object outlines.
+    visionBatchUrl: `${API}/vision-batch/${TOKEN}`,
     questionUrl: `${API}/selection-question/${TOKEN}`,
     // Scene reports are written by the host under DSH_HOME/exports.
     reportUrl: `${REPORT_ROUTE}/${TOKEN}`,
     // Page-only "take away" evidence-pack destination (never a model-facing URL).
     exportUrl: `${EXPORT_ROUTE}/${TOKEN}`,
+    // Page-only vector export: writes one .geojson the user can attach or hand over.
+    exportVectorUrl: `${EXPORT_VECTOR_ROUTE}/${TOKEN}`,
+    // Export + attach: the same .geojson is handed to the live conversation.
+    exportVectorChatUrl: `${EXPORT_VECTOR_CHAT_ROUTE}/${TOKEN}`,
     version: ABOUT.version,
     homepage: ABOUT.homepage,
     issues: ABOUT.issues,
@@ -175,7 +181,11 @@ export async function scanHandler(req, res, allowedDirs, onOpened) {
       // The remembered list is a convenience, not a precondition.
     }
   }
-  const { found: files } = await scanTilesets(resolvedDir, { depth: MAX_SCAN_DEPTH, limit: MAX_SCAN_ITEMS })
+  const { found: files, truncated } = await scanTilesets(resolvedDir, {
+    depth: MAX_SCAN_DEPTH,
+    limit: MAX_SCAN_ITEMS,
+    prioritizeTilesets: true,
+  })
   const items = files.map((file) => {
     const rel = file
       .slice(resolvedDir.length)
@@ -188,7 +198,7 @@ export async function scanHandler(req, res, allowedDirs, onOpened) {
       url: `${API}/tiles/${TOKEN}/${encodeURIComponent(toB64(resolvedDir))}/${rel}`,
     }
   })
-  sendJson(res, 200, { items })
+  sendJson(res, 200, truncated ? { items, truncated: true, limit: MAX_SCAN_ITEMS } : { items })
 }
 
 async function remoteHandler(req, res, guard = {}) {
@@ -322,21 +332,29 @@ const ROUTE_METHODS = new Map([
   [`${SCENE_ROUTE}/${TOKEN}`, ['GET', 'PUT']],
   [`${INJECT_ROUTE}/${TOKEN}`, ['POST']],
   [`${API}/vision/${TOKEN}`, ['GET', 'POST']],
+  [`${API}/vision-batch/${TOKEN}`, ['GET', 'POST']],
   [`${API}/selection-question/${TOKEN}`, ['POST']],
   [`${REPORT_ROUTE}/${TOKEN}`, ['POST']],
   [`${EXPORT_ROUTE}/${TOKEN}`, ['POST']],
+  [`${EXPORT_VECTOR_ROUTE}/${TOKEN}`, ['POST']],
+  [`${EXPORT_VECTOR_CHAT_ROUTE}/${TOKEN}`, ['POST']],
   [BRIDGE_ROUTE, ['GET', 'POST']],
   [CAPTURE_ROUTE, ['POST']],
   [INSPECT_ROUTE, ['POST']],
 ])
 
 /**
- * Install every HTTP route. The host web server has no auth or origin policy of
- * its own, so each route asks the DSH Connection service to reject foreign or
- * unauthenticated requests, and fails closed whenever that answer is doubtful.
+ * Install every HTTP route.
+ *
+ * DSH 0.2.2-rc.2+ enforces `auth: 'required'` inside WebServer via
+ * `webserver/authorize` and passes the admitted `peer` as the third handler
+ * argument; `connection.admit(request)` exposes the same Host/Origin +
+ * credential decision for direct invocations and DSH 0.2.1+. Older hosts/mocks
+ * that only provide `connection.requestRejection(req)` remain supported, and
+ * anything doubtful fails closed.
  */
 export function registerRoutes(ctx, { allowedDirs, bridge, directories, getService, lookup }) {
-  const rejection = (req) => {
+  const rejection = (req, peer) => {
     const headers = req.headers ?? {}
     const site = headers['sec-fetch-site']
     if (site === 'cross-site') return 403
@@ -348,12 +366,44 @@ export function registerRoutes(ctx, { allowedDirs, bridge, directories, getServi
         return 403
       }
     }
+    // DSH 0.2.2-rc.2+: WebServer already ran `webserver/authorize` for
+    // `auth: 'required'` and handed us the admitted Peer.
+    if (peer && typeof peer === 'object') {
+      return peer.signal?.aborted ? 401 : undefined
+    }
     let connection
     try {
       connection = ctx.get('connection') ?? ctx.connection
     } catch {
       connection = null
     }
+    // DSH 0.2.1+: `connection.admit(request)` applies the host's source policy
+    // (including Desktop proxy requests that strip Sec-Fetch-Site/Origin) and
+    // credential verification, returning `{ peer }` or `{ rejection }`.
+    if (connection && typeof connection.admit === 'function') {
+      try {
+        const admission = connection.admit({
+          headers,
+          method: req.method,
+          url: req.url,
+          socket: req.socket,
+          signal: req.signal,
+        })
+        if (admission && typeof admission === 'object') {
+          if ('rejection' in admission) {
+            const code = admission.rejection
+            return code === undefined || code === null || code === false ? undefined : typeof code === 'number' ? code : 403
+          }
+          if ('peer' in admission && admission.peer && typeof admission.peer === 'object') {
+            return admission.peer.signal?.aborted ? 401 : undefined
+          }
+        }
+        return 403
+      } catch {
+        return 403
+      }
+    }
+    // Legacy hosts or test doubles exposing only `requestRejection(req)`.
     if (connection && typeof connection.requestRejection === 'function') {
       try {
         const code = connection.requestRejection(req)
@@ -362,7 +412,7 @@ export function registerRoutes(ctx, { allowedDirs, bridge, directories, getServi
         return 403
       }
     }
-    // Older hosts without that fence: only this page's own requests may pass.
+    // Older hosts without a connection fence: only this page's own requests may pass.
     return site === 'same-origin' || site === 'none' ? undefined : 403
   }
 
@@ -373,10 +423,11 @@ export function registerRoutes(ctx, { allowedDirs, bridge, directories, getServi
     return ctx.webServer.register({
       kind,
       path,
-      handler(req, res) {
+      auth: 'required',
+      handler(req, res, peer) {
         if (!methods.includes(req.method)) return sendText(res, 405, 'method not allowed')
-        const code = rejection(req)
-        if (code) return sendText(res, code, 'forbidden')
+        const code = rejection(req, peer)
+        if (code) return sendText(res, code, code === 401 ? 'unauthorized' : code === 503 ? 'authentication unavailable' : 'forbidden')
         return handler(req, res)
       },
     })
@@ -396,9 +447,12 @@ export function registerRoutes(ctx, { allowedDirs, bridge, directories, getServi
       register('exact', `${SCENE_ROUTE}/${TOKEN}`, sceneSnapshotHandler),
       register('exact', `${INJECT_ROUTE}/${TOKEN}`, (req, res) => injectHandler(ctx, req, res)),
       register('exact', `${API}/vision/${TOKEN}`, createVisionHandler(ctx, { getService })),
+  register('exact', `${API}/vision-batch/${TOKEN}`, createVisionBatchHandler(ctx, { getService })),
       register('exact', `${API}/selection-question/${TOKEN}`, createSelectionQuestionHandler(ctx, { getService })),
       register('exact', `${REPORT_ROUTE}/${TOKEN}`, reportHandler),
       register('exact', `${EXPORT_ROUTE}/${TOKEN}`, evidenceExportHandler),
+      register('exact', `${EXPORT_VECTOR_ROUTE}/${TOKEN}`, vectorExportHandler),
+      register('exact', `${EXPORT_VECTOR_CHAT_ROUTE}/${TOKEN}`, (req, res) => vectorChatHandler(ctx, req, res)),
       register('exact', BRIDGE_ROUTE, bridgeHandler(bridge)),
       register('exact', CAPTURE_ROUTE, captureHandler),
       register('exact', INSPECT_ROUTE, (req, res) => inspectHandler(req, res, allowedDirs)),

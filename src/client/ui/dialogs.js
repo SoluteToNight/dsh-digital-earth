@@ -9,7 +9,16 @@ import { clone } from '../format.js'
 import { FALLBACK_ABOUT } from '../messages.js'
 import { readAutoOpen, writeAutoOpen } from '../preferences.js'
 
+import { useDialogA11y } from './use-dialog-a11y.js'
+
 const h = React.createElement
+
+const sourceFrameCount = (source) =>
+  Array.isArray(source?.frames) && source.frames.length > 0
+    ? source.frames.length
+    : Array.isArray(source?.times) && source.times.length > 0
+      ? source.times.length
+      : 0
 
     //#region sources dialog ---------------------------------------------------
 
@@ -53,7 +62,7 @@ const h = React.createElement
         h(
           'div',
           { className: 'grid' },
-          field(t('settings.field.name'), text('name')),
+          field(t('settings.field.name'), text('name', source.name)),
           field(
             t('settings.field.type'),
             h(
@@ -172,8 +181,9 @@ const h = React.createElement
       )
     }
 
-    function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLocal, onSave, onClose, messages, meta, bridgeOn, bridgeReload }) {
+    function SourcesDialog({ config, defaults, environmentDark, themeMode, onPickLocal, onSave, onClose, messages, meta, bridgeOn, bridgeReload, askConfirm, notify }) {
       const t = messages
+      const dialogRef = useDialogA11y({ open: true, onEscape: onClose })
       const [draft, setDraft] = React.useState(() => clone(config))
       const [tab, setTab] = React.useState('imagery')
       const [editing, setEditing] = React.useState(null)
@@ -186,15 +196,6 @@ const h = React.createElement
       const [autoOpen, setAutoOpen] = React.useState(readAutoOpen)
       const activeId = (kind) => (kind === 'imagery' ? draft.settings.imagery : draft.settings.terrain)
 
-      React.useEffect(() => {
-        const onKey = (event) => {
-          if (event.key !== 'Escape') return
-          event.stopPropagation()
-          onClose()
-        }
-        document.addEventListener('keydown', onKey, true)
-        return () => document.removeEventListener('keydown', onKey, true)
-      }, [onClose])
 
       const setSources = (kind, list) => setDraft((current) => ({ ...current, [kind]: list }))
       const selectSource = (kind, id) =>
@@ -222,15 +223,27 @@ const h = React.createElement
         )
       const save = () => {
         for (const kind of ['imagery', 'terrain']) {
-          if (draft[kind].some((source) => source.name.trim() === '' || source.url.trim() === '')) {
-            window.alert(t('settings.required'))
+          if (
+            draft[kind].some((source) => {
+              const hasFrames = kind === 'imagery' && sourceFrameCount(source) > 0
+              return source.name.trim() === '' || (!hasFrames && source.url.trim() === '')
+            })
+          ) {
+            // Toast, not a blocking alert: the host window keeps focus.
+            notify?.(t('settings.required'))
             return
           }
         }
         onSave(draft)
       }
-      const restore = () => {
-        if (!window.confirm(t('settings.restoreConfirm'))) return
+      const restore = async () => {
+        const accepted = await askConfirm?.({
+          title: t('settings.confirmRestoreTitle'),
+          message: t('settings.restoreConfirm'),
+          confirmLabel: t('btn.restore'),
+          cancelLabel: t('btn.cancel'),
+        })
+        if (!accepted) return
         setDraft(clone(defaults))
         setEditing(null)
       }
@@ -271,6 +284,9 @@ const h = React.createElement
                   h('span', null, source.url),
                 ),
                 h('span', { className: 'badge' }, t(SOURCE_TYPE_KEY[source.type] ?? source.type)),
+                kind === 'imagery' && sourceFrameCount(source) >= 2
+                  ? h('span', { className: 'badge' }, t('rasterTime.frameCount', { n: sourceFrameCount(source) }))
+                  : null,
                 h(
                   'button',
                   {
@@ -287,8 +303,15 @@ const h = React.createElement
                     type: 'button',
                     className: 'mv-icon-btn',
                     title: t('btn.delete'),
-                    onClick: () => {
-                      if (window.confirm(t('settings.deleteConfirm', { name: source.name }))) removeSource(kind, source.id)
+                    onClick: async () => {
+                      const accepted = await askConfirm?.({
+                        title: t('settings.confirmDeleteTitle'),
+                        message: t('settings.deleteConfirm', { name: source.name }),
+                        confirmLabel: t('btn.delete'),
+                        cancelLabel: t('btn.cancel'),
+                        danger: true,
+                      })
+                      if (accepted) removeSource(kind, source.id)
                     },
                   },
                   '✕',
@@ -511,7 +534,7 @@ const h = React.createElement
         { className: 'mv-modal', onPointerDown: (event) => event.target === event.currentTarget && onClose() },
         h(
           'div',
-          { className: 'mv-dialog', role: 'dialog', 'aria-modal': true },
+          { ref: dialogRef, className: 'mv-dialog', role: 'dialog', 'aria-modal': true },
           h(
             'header',
             null,
@@ -585,6 +608,7 @@ const h = React.createElement
      * whatever the Host returns.
      */
     function HealthDialog({ state, messages: t, onClose, onCopy }) {
+      const dialogRef = useDialogA11y({ open: true, onEscape: onClose })
       const report = state?.report ?? null
       const issues = Array.isArray(report?.issues) ? report.issues : []
       const extensions = Array.isArray(report?.counts?.extensionsUsed) ? report.counts.extensionsUsed : []
@@ -675,7 +699,7 @@ const h = React.createElement
         { className: 'mv-modal', onPointerDown: (event) => event.target === event.currentTarget && onClose() },
         h(
           'div',
-          { className: 'mv-dialog mv-health', role: 'dialog', 'aria-modal': true },
+          { ref: dialogRef, className: 'mv-dialog mv-health', role: 'dialog', 'aria-modal': true },
           h(
             'header',
             null,
@@ -698,18 +722,10 @@ const h = React.createElement
      */
     function PathAccessDialog({ request, busy, t, onAllow, onDeny }) {
       const denyRef = React.useRef(null)
+      const dialogRef = useDialogA11y({ open: true, onEscape: onDeny })
       React.useEffect(() => {
         denyRef.current?.focus?.()
       }, [])
-      React.useEffect(() => {
-        const onKey = (event) => {
-          if (event.key !== 'Escape') return
-          event.preventDefault()
-          onDeny()
-        }
-        document.addEventListener('keydown', onKey)
-        return () => document.removeEventListener('keydown', onKey)
-      }, [onDeny])
       const action =
         request.request === 'load'
           ? t('access.request.load')
@@ -725,7 +741,7 @@ const h = React.createElement
         { className: 'mv-modal', onPointerDown: (event) => event.target === event.currentTarget && !busy && onDeny() },
         h(
           'div',
-          { className: 'mv-dialog mv-access', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'mv-access-title' },
+          { ref: dialogRef, className: 'mv-dialog mv-access', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'mv-access-title' },
           h(
             'header',
             null,
@@ -765,4 +781,44 @@ const h = React.createElement
     }
     //#endregion local path authorisation
 
-export { SOURCE_TYPES, SOURCE_TYPE_KEY, emptySource, SourceForm, SourcesDialog, HealthDialog, PathAccessDialog }
+    function ScanDialog({ scan, t, onSelect, onClose }) {
+      const dialogRef = useDialogA11y({ open: Boolean(scan), onEscape: onClose })
+      if (!scan) return null
+      const items = Array.isArray(scan.items) ? scan.items : []
+      return h(
+        'div',
+        { className: 'mv-modal', onPointerDown: (event) => event.target === event.currentTarget && onClose() },
+        h(
+          'div',
+          { ref: dialogRef, className: 'mv-dialog', role: 'dialog', 'aria-modal': true },
+          h(
+            'header',
+            null,
+            h('b', null, t('layers.title')),
+            h('span', { className: 'path', style: { fontWeight: 400, color: 'var(--mv-dim)' } }, scan.dir),
+            h('button', { type: 'button', className: 'mv-icon-btn', onClick: onClose, title: t('btn.close') }, '✕'),
+          ),
+          h(
+            'div',
+            { className: 'body' },
+            h('p', { className: 'mv-note' }, t('scan.foundCount', { n: items.length })),
+            scan.truncated ? h('p', { className: 'mv-note' }, t('scan.truncatedHint', { limit: scan.limit ?? 200 })) : null,
+            items.map((item) =>
+              h(
+                'button',
+                {
+                  key: item.url,
+                  type: 'button',
+                  className: 'mv-cta',
+                  style: { textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '2px' },
+                  onClick: () => onSelect(item),
+                },
+                h('span', null, item.name),
+              ),
+            ),
+          ),
+        ),
+      )
+    }
+
+export { SOURCE_TYPES, SOURCE_TYPE_KEY, emptySource, SourceForm, SourcesDialog, HealthDialog, PathAccessDialog, ScanDialog }

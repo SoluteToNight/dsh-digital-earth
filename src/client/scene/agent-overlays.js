@@ -10,9 +10,58 @@
  *     drawCommands: [{ geojson, style, caption?, entities, drawn }],
  *     measureCommands: [{ mode, points, draw, result, entities }] }
  */
+import { annotationExtrusionOf } from './annotation-model.js'
 
-/** Remove the entities of one kind (or everything) and reset the matching counters. */
-export function clearAgentOverlays(state, viewer, kind = 'all') {
+/**
+ * Who created an overlay command. The distinction is a safety contract, not a
+ * cosmetic tag: "clear" actions that belong to the Agent must never delete what
+ * the user imported, drew or parsed. Older snapshots have no origin and were all
+ * Agent commands at the time they were written, so they default to 'agent'.
+ */
+export const OVERLAY_ORIGINS = ['agent', 'user', 'import']
+
+/** `origin` of one draw/measure command ('agent' when absent or unknown). */
+export function overlayOriginOf(command) {
+  const origin = command?.origin
+  return OVERLAY_ORIGINS.includes(origin) ? origin : 'agent'
+}
+
+/** Entity/feature counts per origin, used by scoped clear actions and their confirmations. */
+export function overlayStats(state) {
+  const stats = {
+    draw: 0,
+    measure: 0,
+    agentDraw: 0,
+    agentMeasure: 0,
+    userDraw: 0,
+    userMeasure: 0,
+    importDraw: 0,
+  }
+  for (const command of Array.isArray(state?.drawCommands) ? state.drawCommands : []) {
+    const count = Number.isFinite(command?.drawn) ? command.drawn : geojsonFeatureCount(command?.geojson)
+    const origin = overlayOriginOf(command)
+    stats.draw += count
+    if (origin === 'agent') stats.agentDraw += count
+    else if (origin === 'import') stats.importDraw += count
+    else stats.userDraw += count
+  }
+  for (const command of Array.isArray(state?.measureCommands) ? state.measureCommands : []) {
+    const count = Array.isArray(command?.points) ? command.points.length : 0
+    stats.measure += count
+    if (overlayOriginOf(command) === 'agent') stats.agentMeasure += count
+    else stats.userMeasure += count
+  }
+  return stats
+}
+
+/**
+ * Remove the entities of one kind (or everything) and reset the matching counters.
+ *
+ * `options.origin` narrows the sweep to one origin (string or array): the Agent
+ * clears only 'agent' overlays, while user-facing "clear" entries sweep every
+ * origin after an explicit confirmation. Returns how many commands were removed.
+ */
+export function clearAgentOverlays(state, viewer, kind = 'all', options = {}) {
   const drop = (entities) => {
     if (!viewer) return
     for (const entity of entities) {
@@ -23,18 +72,43 @@ export function clearAgentOverlays(state, viewer, kind = 'all') {
       }
     }
   }
+  const rawOrigin = options?.origin
+  const origins = rawOrigin === undefined || rawOrigin === null
+    ? null
+    : Array.isArray(rawOrigin)
+      ? rawOrigin
+      : [rawOrigin]
+  if (origins !== null) {
+    // Filtered sweep: reuse the single-row helper so counters and entity lists
+    // stay consistent with per-row removal.
+    let removed = 0
+    const kinds = kind === 'all' ? ['draw', 'measure'] : [kind]
+    for (const each of kinds) {
+      if (each !== 'draw' && each !== 'measure') continue
+      const commands = each === 'draw' ? state.drawCommands : state.measureCommands
+      for (let index = commands.length - 1; index >= 0; index -= 1) {
+        if (!origins.includes(overlayOriginOf(commands[index]))) continue
+        if (removeAgentOverlay(state, viewer, each, index)) removed += 1
+      }
+    }
+    return { removed }
+  }
+  let removed = 0
   if (kind === 'all' || kind === 'draw') {
+    removed += state.drawCommands.length
     drop(state.draw)
     state.draw = []
     state.drawnFeatures = 0
     state.drawCommands = []
   }
   if (kind === 'all' || kind === 'measure') {
+    removed += state.measureCommands.length
     drop(state.measure)
     state.measure = []
     state.measuredCount = 0
     state.measureCommands = []
   }
+  return { removed }
 }
 
 const commandIds = new WeakMap()
@@ -61,6 +135,82 @@ function measureDetail(command) {
   return ''
 }
 
+/** Extract metadata for every feature inside one draw command (for L2 overlay browser). */
+export function overlayFeatureList(command) {
+  const geojson = command?.geojson
+  if (!geojson || typeof geojson !== 'object') return []
+  const list = geojson.type === 'FeatureCollection' && Array.isArray(geojson.features)
+    ? geojson.features
+    : geojson.type === 'Feature'
+      ? [geojson]
+      : []
+  const defaultStyle = typeof command?.style === 'string' && command.style !== '' ? command.style : 'accent'
+  const items = []
+  for (let featureIndex = 0; featureIndex < list.length; featureIndex += 1) {
+    const feature = list[featureIndex]
+    if (!feature || typeof feature !== 'object') continue
+    const props = feature.properties ?? {}
+    items.push({
+      featureIndex,
+      featureId: typeof props.feature_id === 'string' ? props.feature_id : '',
+      name: typeof props.name === 'string' && props.name.trim() !== '' ? props.name.trim() : null,
+      geometryType: typeof feature.geometry?.type === 'string' ? feature.geometry.type : 'Geometry',
+      kind: typeof props.kind === 'string' ? props.kind : null,
+      style: typeof props.style === 'string' && props.style !== '' ? props.style : defaultStyle,
+      ...(typeof props.height_m === 'number' && Number.isFinite(props.height_m) ? { heightM: props.height_m } : {}),
+      ...(typeof props.est_floors === 'number' && Number.isFinite(props.est_floors) ? { estFloors: props.est_floors } : {}),
+      ...(typeof props.class === 'string' ? { featureClass: props.class } : {}),
+    })
+  }
+  return items
+}
+
+/** Per-overlay feature details keyed by draw command index. */
+export function buildAgentOverlayDetails(state) {
+  const details = {}
+  const commands = Array.isArray(state?.drawCommands) ? state.drawCommands : []
+  for (let index = 0; index < commands.length; index += 1) {
+    details[index] = overlayFeatureList(commands[index])
+  }
+  return details
+}
+
+/** Inspect whether a draw command has height-capable polygons and active 3D extrusion. */
+export function commandExtrusionSummary(command) {
+  const geojson = command?.geojson
+  const features = geojson?.type === 'FeatureCollection' && Array.isArray(geojson.features)
+    ? geojson.features
+    : geojson?.type === 'Feature'
+      ? [geojson]
+      : []
+  let heightCount = 0
+  let extrudedCount = 0
+  for (const feature of features) {
+    const geomType = feature?.geometry?.type
+    if (geomType !== 'Polygon' && geomType !== 'MultiPolygon') continue
+    const ext = annotationExtrusionOf(feature)
+    if (!ext.has_height) continue
+    heightCount += 1
+    if (ext.enabled) extrudedCount += 1
+  }
+  return {
+    canExtrude: heightCount > 0,
+    extruded: extrudedCount > 0,
+    heightCount,
+    extrudedCount,
+  }
+}
+
+/** Per-overlay 2D/3D extrusion summary keyed by draw command index. */
+export function buildAgentOverlayExtrusions(state) {
+  const extrusions = {}
+  const commands = Array.isArray(state?.drawCommands) ? state.drawCommands : []
+  for (let index = 0; index < commands.length; index += 1) {
+    extrusions[index] = commandExtrusionSummary(commands[index])
+  }
+  return extrusions
+}
+
 /** Model-facing/panel-facing rows for the L4 vector overlay list. */
 export function buildAgentOverlayList(state) {
   const rows = []
@@ -71,6 +221,7 @@ export function buildAgentOverlayList(state) {
       id: `draw-${index}`,
       kind: 'draw',
       index,
+      origin: overlayOriginOf(command),
       label: typeof command?.caption === 'string' && command.caption !== '' ? command.caption : `标注 ${index + 1}`,
       detail: `${count || command?.drawn || 0} 要素`,
     })
@@ -81,6 +232,7 @@ export function buildAgentOverlayList(state) {
       id: `measure-${index}`,
       kind: 'measure',
       index,
+      origin: overlayOriginOf(command),
       label: `量测 ${index + 1}`,
       detail: `${command?.mode ?? 'measure'}${measureDetail(command) === '' ? '' : ` · ${measureDetail(command)}`}`,
     })
@@ -187,4 +339,92 @@ export function removeAgentOverlay(state, viewer, kind, index) {
     return true
   }
   return false
+}
+
+/** Extract [lon, lat] pairs from a GeoJSON object or coordinate array. */
+function collectOverlayLonLat(node) {
+  const points = []
+  const visit = (value) => {
+    if (Array.isArray(value)) {
+      if (value.length >= 2 && typeof value[0] === 'number' && typeof value[1] === 'number') {
+        if (Number.isFinite(value[0]) && Number.isFinite(value[1])) points.push([value[0], value[1]])
+        return
+      }
+      for (const item of value) visit(item)
+      return
+    }
+    if (value && typeof value === 'object') {
+      if (Array.isArray(value.features)) for (const item of value.features) visit(item)
+      else if (Array.isArray(value.geometries)) for (const item of value.geometries) visit(item)
+      else if (value.geometry) visit(value.geometry)
+      else if (value.coordinates !== undefined) visit(value.coordinates)
+    }
+  }
+  visit(node)
+  return points
+}
+
+/** Fly the camera to a {west, south, east, north} bounding box. */
+export function flyToBbox(viewer, Cesium, bbox) {
+  const camera = viewer?.camera
+  if (!camera || !Cesium || !bbox) return false
+  const { west, south, east, north } = bbox
+  if (![west, south, east, north].every(Number.isFinite)) return false
+  const spanLon = Math.max(0, east - west)
+  const spanLat = Math.max(0, north - south)
+  if ((spanLon > 1e-5 || spanLat > 1e-5) && typeof Cesium.Rectangle?.fromDegrees === 'function') {
+    const padLon = Math.max(spanLon * 0.18, 0.0008)
+    const padLat = Math.max(spanLat * 0.18, 0.0008)
+    camera.flyTo({
+      destination: Cesium.Rectangle.fromDegrees(
+        Math.max(-180, west - padLon),
+        Math.max(-90, south - padLat),
+        Math.min(180, east + padLon),
+        Math.min(90, north + padLat),
+      ),
+      duration: 1.0,
+    })
+    return true
+  }
+  const lon = (west + east) / 2
+  const lat = (south + north) / 2
+  const approxMeters = Math.max(spanLon, spanLat) * 111_000
+  const height = Math.max(800, Math.min(2_500_000, approxMeters > 0 ? approxMeters * 2.4 : 1200))
+  camera.flyTo({
+    destination: Cesium.Cartesian3.fromDegrees(lon, lat, height),
+    duration: 1.0,
+  })
+  return true
+}
+
+function bboxOfNode(node) {
+  const points = collectOverlayLonLat(node)
+  if (points.length === 0) return null
+  let west = Infinity
+  let south = Infinity
+  let east = -Infinity
+  let north = -Infinity
+  for (const [lon, lat] of points) {
+    if (lon < west) west = lon
+    if (lon > east) east = lon
+    if (lat < south) south = lat
+    if (lat > north) north = lat
+  }
+  return { west, south, east, north }
+}
+
+/** Fly the camera to one vector overlay row (draw or measure command). */
+export function flyToAgentOverlay(state, viewer, Cesium, kind, index) {
+  if (!state || !viewer || !Cesium) return false
+  const command = kind === 'draw' ? state.drawCommands?.[index] : kind === 'measure' ? state.measureCommands?.[index] : null
+  if (!command) return false
+  const bbox = bboxOfNode(kind === 'draw' ? command.geojson : command.points)
+  return bbox ? flyToBbox(viewer, Cesium, bbox) : false
+}
+
+/** Fly the camera to one GeoJSON feature inside an overlay. */
+export function flyToOverlayFeature(viewer, Cesium, feature) {
+  if (!viewer || !Cesium || !feature) return false
+  const bbox = bboxOfNode(feature)
+  return bbox ? flyToBbox(viewer, Cesium, bbox) : false
 }

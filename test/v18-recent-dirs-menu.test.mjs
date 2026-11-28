@@ -199,10 +199,11 @@ test('静态：最近目录逻辑已搬出 ViewerSurface，调用点与新模块
   // Only the DEFINITIONS must be gone: the identifiers stay as calls/params.
   assert.doesNotMatch(viewer, /const refreshRecentDirs\s*=/)
   assert.doesNotMatch(viewer, /async function openRecentDirectory\s*\(/)
-  // The call sites must survive the extraction.
+  // The call sites must survive via the extracted directory wiring & data menu.
   assert.match(viewer, /refreshRecentDirs\(\)/)
-  assert.match(viewer, /onOpen: openRecentDirectory/)
-  assert.match(viewer, /from '\.\.\/ui\/recent-dirs-menu\.js'/)
+  assert.match(viewer, /onOpenRecentDirectory:\s*openRecentDirectory/)
+  assert.match(viewer, /createLocalDirectoryWiring/)
+  assert.match(viewer, /dataMenuItems/)
   // The moved definitions and the Host-contract literals live in the new module.
   assert.match(menu, /async function refreshRecentDirs\s*\(/)
   assert.match(menu, /async function openRecentDirectory\s*\(/)

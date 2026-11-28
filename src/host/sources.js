@@ -6,6 +6,7 @@
 import { promises as fs } from 'node:fs'
 import { IMAGERY_TYPES, MAX_IMAGERY_SOURCES, MAX_SOURCES_BODY, MAX_TERRAIN_SOURCES, SOURCES_FILE, TERRAIN_TYPES, THEME_MODES } from './constants.js'
 import { cleanId, cleanLevel, cleanText, cleanUrl } from './sanitize.js'
+import { normalizeTemporalImagery } from './raster-time.js'
 import { sendJson, sendText } from './http.js'
 import { writeJsonAtomic } from './fs-util.js'
 
@@ -17,6 +18,9 @@ const QUALITY_MODES = new Set(['balanced', 'high'])
 
 /** Maximum number of L3 raster overlays the catalog accepts (each is a GPU layer). */
 const MAX_RASTER_OVERLAYS = 8
+const WORLD_IMAGERY_ID = 'esri-world-imagery'
+const WORLD_IMAGERY_URL = 'https://wi.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+const LEGACY_WORLD_IMAGERY_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
 
 /**
  * Built-in catalogs, used for a first run and for the "restore defaults"
@@ -26,10 +30,13 @@ const MAX_RASTER_OVERLAYS = 8
 const DEFAULT_SOURCES = {
   imagery: [
     {
-      id: 'esri-world-imagery',
+      id: WORLD_IMAGERY_ID,
       name: 'Esri World Imagery',
       type: 'xyz',
-      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      url: WORLD_IMAGERY_URL,
+      // wi.maptiles.arcgis.com serves WGS84 (EPSG:4326, 2x1 level-0 grid), not
+      // Web Mercator; omitting this causes Cesium to request ocean tiles.
+      tilingScheme: 'geographic',
       maximumLevel: 19,
       credit: 'Esri, Maxar, Earthstar Geographics, and the GIS User Community',
     },
@@ -47,34 +54,6 @@ const DEFAULT_SOURCES = {
       url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer',
       credit: 'Esri, HERE, Garmin, USGS, NGA, and the GIS User Community',
     },
-    {
-      id: 'esri-light-gray',
-      name: 'Esri Light Gray Canvas',
-      type: 'arcgis',
-      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer',
-      credit: 'Esri, HERE, Garmin, and the GIS User Community',
-    },
-    {
-      id: 'esri-shaded-relief',
-      name: 'Esri World Shaded Relief',
-      type: 'arcgis',
-      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Shaded_Relief/MapServer',
-      credit: 'Esri, and the GIS User Community',
-    },
-    {
-      id: 'esri-world-ocean',
-      name: 'Esri World Ocean',
-      type: 'arcgis',
-      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer',
-      credit: 'Esri, GEBCO, NOAA, and the GIS User Community',
-    },
-    {
-      id: 'esri-world-hillshade',
-      name: 'Esri World Hillshade',
-      type: 'arcgis',
-      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer',
-      credit: 'Esri, USGS, and the GIS User Community',
-    },
   ],
   terrain: [
     {
@@ -91,7 +70,7 @@ const DEFAULT_SOURCES = {
   rasterOverlays: [],
   settings: {
     theme: 'auto',
-    imagery: 'esri-world-imagery',
+    imagery: WORLD_IMAGERY_ID,
     terrain: null,
     screenshotHud: false,
     showLayers: true,
@@ -114,8 +93,16 @@ function normalizeSource(kind, raw, index) {
   if (raw === null || typeof raw !== 'object') return null
   const type = cleanText(raw.type, 16).toLowerCase()
   if (!(kind === 'imagery' ? IMAGERY_TYPES : TERRAIN_TYPES).has(type)) return null
-  const url = cleanUrl(raw.url)
-  if (url === '') return null
+  let url = ''
+  let temporal = null
+  if (kind === 'imagery') {
+    temporal = normalizeTemporalImagery(raw, type)
+    if (!temporal.ok) return null
+    url = temporal.url
+  } else {
+    url = cleanUrl(raw.url)
+    if (url === '') return null
+  }
   const source = {
     id: cleanId(raw.id, `${kind}-${index + 1}`),
     name: cleanText(raw.name, 60) || `${kind} ${index + 1}`,
@@ -135,6 +122,8 @@ function normalizeSource(kind, raw, index) {
     if (subdomains.length > 0) source.subdomains = subdomains
     const layers = cleanText(raw.layers, 200)
     if (layers !== '') source.layers = layers
+    if (temporal.frames) source.frames = temporal.frames
+    if (temporal.times) source.times = temporal.times
   } else {
     if (raw.requestVertexNormals === true) source.requestVertexNormals = true
     if (raw.requestWaterMask === true) source.requestWaterMask = true
@@ -167,7 +156,8 @@ function normalizeRasterOverlays(raw) {
   if (!Array.isArray(raw)) return []
   const seen = new Set()
   const overlays = []
-  for (const [index, item] of raw.slice(0, MAX_RASTER_OVERLAYS).entries()) {
+  for (const [index, item] of raw.slice(0, MAX_RASTER_OVERLAYS * 4).entries()) {
+    if (overlays.length >= MAX_RASTER_OVERLAYS) break
     const source = normalizeSource('imagery', item, index)
     if (source === null) continue
     while (seen.has(source.id)) source.id = `${source.id}-${overlays.length + 1}`
@@ -197,6 +187,37 @@ function withBuiltins(list, builtins, limit) {
   return merged
 }
 
+/** Retired featureless stock Esri canvas/relief/ocean layers pruned during catalog upgrade. */
+const RETIRED_STOCK_IMAGERY = new Map([
+  ['esri-light-gray', 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer'],
+  ['esri-shaded-relief', 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Shaded_Relief/MapServer'],
+  ['esri-world-ocean', 'https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer'],
+  ['esri-world-hillshade', 'https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer'],
+])
+
+const normalizeImageryUrl = (url) => (typeof url === 'string' ? url.trim().replace(/\/+$/, '').toLowerCase() : '')
+
+function pruneRetiredStockImagery(list, activeId) {
+  return list.filter((source) => {
+    if (source.id === activeId) return true
+    const retiredUrl = RETIRED_STOCK_IMAGERY.get(source.id)
+    if (!retiredUrl) return true
+    return normalizeImageryUrl(source.url) !== normalizeImageryUrl(retiredUrl)
+  })
+}
+
+function migrateStockImagery(source) {
+  if (source.id !== WORLD_IMAGERY_ID || source.type !== 'xyz') return source
+  const normalized = normalizeImageryUrl(source.url)
+  if (
+    normalized === normalizeImageryUrl(LEGACY_WORLD_IMAGERY_URL) ||
+    normalized === normalizeImageryUrl(WORLD_IMAGERY_URL)
+  ) {
+    return { ...source, url: WORLD_IMAGERY_URL, tilingScheme: 'geographic' }
+  }
+  return source
+}
+
 /** Turn arbitrary request JSON into the catalog persisted on disk. */
 export function normalizeConfig(raw) {
   const input = raw !== null && typeof raw === 'object' ? raw : {}
@@ -214,7 +235,10 @@ export function normalizeConfig(raw) {
   // versions keep the five-number instrument.
   const hudDetailed = input.settings?.hudDetailed === true
   const imagery = withBuiltins(
-    normalizeSourceList('imagery', input.imagery, DEFAULT_SOURCES.imagery),
+    pruneRetiredStockImagery(
+      normalizeSourceList('imagery', input.imagery, DEFAULT_SOURCES.imagery).map(migrateStockImagery),
+      input.settings?.imagery,
+    ),
     DEFAULT_SOURCES.imagery,
     MAX_IMAGERY_SOURCES,
   )
