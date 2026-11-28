@@ -6,7 +6,8 @@
  */
 import React from 'react'
 import { createAnalysisEngine } from '../analysis/engine.js'
-import { buildAgentOverlayDetails, buildAgentOverlayExtrusions, buildAgentOverlayList, clearAgentOverlays as clearAgentOverlaysInState, flyToAgentOverlay, flyToBbox, flyToOverlayFeature, manualMeasurementRow, overlayOriginOf, overlayRowsWithEntities, overlayStats, removeAgentOverlay, removeAgentOverlayRows } from '../scene/agent-overlays.js'
+import { createOverlayActions } from '../scene/overlay-actions.js'
+import { applyOverlayHidden, buildAgentOverlayDetails, buildAgentOverlayExtrusions, buildAgentOverlayList, clearAgentOverlays as clearAgentOverlaysInState, flyToAgentOverlay, flyToBbox, flyToOverlayFeature, manualMeasurementRow, overlayOriginOf, overlayRowsWithEntities, overlayStats, removeAgentOverlay, removeAgentOverlayRows, setAgentOverlayHidden } from '../scene/agent-overlays.js'
 import { ACCESS_TIMEOUT_MS, imageryProvider, loadCesium, loadCesiumStyle, loadMeta, loadSources, persistSources, prefetchTerrainProvider, scanLocalDirectory, terrainProvider } from '../api.js'
 import { sampleCursor } from '../cursor.js'
 import { arrayBufferToBase64, b64url, clone, escapeHtml, formatArea, formatDistance, formatHeight, formatValue, geodesicLength, message, planarArea, redactUrl } from '../format.js'
@@ -20,7 +21,7 @@ import { resolveFrameSource, temporalSignature } from '../scene/raster-time.js'
 import { createLayerKindProbe } from '../scene/layer-kind.js'
 import { flyToBookmark } from '../scene/bookmarks.js'
 import { flyToCartographic, frameAllLayers, frameLoadedTileset } from '../scene/frame.js'
-import { flyToCoordinates, parseLonLat } from '../scene/fly-target.js'
+import { flyToCoordinates, parseLonLat, placeBounds } from '../scene/fly-target.js'
 import { tilesetGeorefIssue } from '../scene/georef-check.js'
 import { flightDuration } from '../scene/motion.js'
 import { createAskAgent } from '../scene/ask-agent.js'
@@ -28,10 +29,10 @@ import { createCaptureService } from '../scene/capture.js'
 import { createCaptureHud } from '../scene/capture-hud.js'
 import { createPointerTools } from '../scene/pointer-tools.js'
 import { createMeasurePreview } from '../scene/measure-preview.js'
+import { commitMeasurementToOverlay, drawMeasurePreview } from '../scene/measure-render.js'
 import { pickSurfaceAt } from '../scene/pick-surface.js'
 import { createProfileTool } from '../scene/profile-tool.js'
 import { createVectorInteraction } from '../scene/vector-interaction.js'
-import { VECTOR_COLORS, vectorLabel } from '../scene/vector-style.js'
 import { createSelectionController } from '../scene/selection-controller.js'
 import { cancelSelection, disposeSelection, getSelectionTool, isSelectionActive, peekSelection } from '../scene/selection-tools.js'
 import { installCanvasInput } from '../scene/canvas-input.js'
@@ -50,18 +51,20 @@ import { useEnvironmentDark } from '../theme.js'
 import { ShaderWorkbench } from '../ui/cards.js'
 import { CSS } from '../ui/css.js'
 import { revealPanel } from '../ui/reveal-panel.js'
-import { HealthDialog, PathAccessDialog, ScanDialog, SourcesDialog } from '../ui/dialogs.js'
+import { ViewerDialogs } from '../ui/viewer-dialogs.js'
 import { UrlBar } from '../ui/url-bar.js'
 import { Compass } from '../ui/compass.js'
 import { StatusHud } from '../ui/hud.js'
 import { ViewerIcon } from '../ui/icons.js'
-import { ToolbarQuick } from '../ui/toolbar-quick.js'
 import { CanvasOverlayHost } from '../ui/extension-slots.js'
-import { ToolbarSettings } from '../ui/toolbar-settings.js'
-import { outputMenuItems } from '../ui/toolbar-output.js'
+import { TopBar } from '../ui/topbar.js'
+import { SceneDialogs } from '../ui/scene-dialogs.js'
 import { RightStack } from '../ui/right-stack.js'
+import { ChromeA11y, ChromeShell, useChromeVisibility } from '../ui/chrome-visibility.js'
 import { useEscapeLayer } from '../ui/escape-stack.js'
 import { useToolWorkspace } from '../ui/tool-workspace.js'
+import { consoleCloseAction, consoleHeader } from '../ui/console-header.js'
+import { ProfileBar } from '../ui/profile-bar.js'
 import { LoadingGlobe } from '../ui/loading-globe.js'
 import { SelectionOverlay } from '../ui/selection-overlay.js'
 import { VectorCard } from '../ui/vector-card.js'
@@ -70,8 +73,6 @@ import { useSwipe } from '../ui/swipe-bar.js'
 import { useSceneDetails } from '../ui/scene-details.js'
 import { useWorkbenchWiring } from '../ui/use-workbench.js'
 import { createLocalDirectoryWiring, formatScanFailure } from '../ui/workbench-wiring.js'
-import { MenuItem } from '../ui/menu-item.js'
-import { dataMenuItems } from '../ui/data-menu.js'
 import { useConfirm } from '../ui/confirm-dialog.js'
 import { readRecentUrls, recentUrlLabel, recordRecentTilesetUrl, rememberRecentUrl, writeRecentUrls } from '../ui/recent-urls.js'
 import { hasVectorFile, isVectorDrag, readVectorFiles } from '../scene/vector-file.js'
@@ -80,6 +81,7 @@ import { runVectorImport } from '../scene/vector-import-transaction.js'
 import { createVectorRenderer } from '../scene/vector-renderer.js'
 import { createAnnotationActions } from '../scene/annotation-actions.js'
 import { createAnnotationTool } from '../scene/annotation-tool.js'
+import { createParseOverlaySync } from '../scene/parse-overlay.js'
 import { createAnnotationEditor } from '../scene/annotation-editor.js'
 import { createVectorExport } from '../scene/vector-export-service.js'
 import { createNetwork } from '../scene/network.js'
@@ -89,11 +91,8 @@ const h = React.createElement
 // Canvas tool mode → the tool window that owns it. Used to end a tool when its
 // window closes (audit A7). Modes not listed here (identify) stay active.
 const TOOL_WINDOW_OF_MODE = {
-  distance: 'measure',
-  area: 'measure',
-  height: 'measure',
-  profile: 'analysis',
-  annotate: 'annotation',
+  distance: 'measure', area: 'measure', height: 'measure',
+  profile: 'analysis', annotate: 'annotation',
 }
 
     /**
@@ -187,21 +186,31 @@ const TOOL_WINDOW_OF_MODE = {
       const [shaderOpen, setShaderOpen] = React.useState(false)
       const [showTools, setShowTools] = React.useState(true)
       const [activePanelTab, setActivePanelTab] = React.useState('layers')
+      // The console header shows the destination's name; keep the last real one
+      // while the rail is collapsed (onActiveTab reports null then).
+      const lastPanelTabRef = React.useRef('layers')
+      const [dockUnread, setDockUnread] = React.useState({ result: false, object: false })
+      // Tools master/detail lives here (not in the rail) because the back
+      // affordance is in the toolbar row, which is above the rail.
+      const [toolIndexShown, setToolIndexShown] = React.useState(false)
       const [reportPreview, setReportPreview] = React.useState(null)
-      // v1.6.2 Batch D: 图层/工具 toolbar entries focus a dock tab instead of
-      // toggling an independently stacked card. The dock decides whether this
-      // request activates a tab or closes the already-active panel.
       const [dockRequest, setDockRequest] = React.useState(null)
-      const requestDock = (kind) => setDockRequest((prev) => ({ kind, seq: (prev?.seq ?? 0) + 1 }))
+      const requestDock = (kind, mode = 'toggle') => setDockRequest((prev) => ({ kind, mode, seq: (prev?.seq ?? 0) + 1 }))
       const [toolRequest, setToolRequest] = React.useState(null)
+      const requestToolWindow = (id, extra = {}) => {
+        setToolIndexShown(false)
+        setToolRequest((prev) => ({ id, ...extra, seq: (prev?.seq ?? 0) + 1 }))
+      }
       const workspace = useToolWorkspace(toolRequest)
-      // A7: closing a tool window must end the canvas tool it owns. Without this
-      // the profile/annotation tool kept intercepting clicks with only Esc as an
-      // escape hatch (and the measure strip looked like the tool was gone).
+      const prevWindowsRef = React.useRef(workspace.windows)
       React.useEffect(() => {
+        const prev = prevWindowsRef.current
+        prevWindowsRef.current = workspace.windows
         const owner = TOOL_WINDOW_OF_MODE[tool]
         if (!owner) return
         if (workspace.windows.some((item) => item.id === owner)) return
+        if (tool === 'profile' && workspace.windows.some((item) => item.id === 'measure')) return
+        if (!prev.some((item) => item.id === owner || (tool === 'profile' && item.id === 'measure'))) return
         setToolMode(null)
       }, [tool, workspace.windows])
       const [, setOverlayRev] = React.useState(0)
@@ -769,6 +778,7 @@ const TOOL_WINDOW_OF_MODE = {
 
       function setToolMode(mode) {
         cancelSelection(viewerRef.current)
+        commitMeasurement()
         // Identify is the DEFAULT pointer behaviour (click an object → its card),
         // so leaving any other tool falls back to it instead of a dead canvas.
         const next = mode ?? 'identify'
@@ -807,83 +817,37 @@ const TOOL_WINDOW_OF_MODE = {
         viewerRef.current?.scene?.requestRender?.()
       }
 
+      /**
+       * Persist the manual measurement that is currently on screen into the shared
+       * overlay list (origin 'user') so it survives leaving the tool and shows up
+       * under 场景 → 量测. The entities are moved, not redrawn.
+       */
+      function commitMeasurement() {
+        const Cesium = cesiumRef.current
+        const viewer = viewerRef.current
+        if (!Cesium || !viewer) return false
+        const command = commitMeasurementToOverlay({ Cesium, state: measureRef.current, overlay: agentOverlayRef.current })
+        if (!command) return false
+        setMeasureInfo(null)
+        syncAgentOverlayCount()
+        markSceneDirty()
+        viewer.scene?.requestRender?.()
+        return true
+      }
+
       function redrawMeasure(mode) {
         const Cesium = cesiumRef.current
         const viewer = viewerRef.current
-        const state = measureRef.current
         if (!Cesium || !viewer) return
-        for (const entity of state.entities) viewer.entities.remove(entity)
-        state.entities = []
-        const points = state.points
-        state.mode = mode
-        const descriptor = { group: 'local-measure', kind: t('layers.vectorMeasured'), title: t(`tool.${mode}`), summary: '' }
-        const add = (options) => {
-          const entity = vectorRef.current.add(options, descriptor)
-          state.entities.push(entity)
-          return entity
-        }
-        const accent = Cesium.Color.fromCssColorString(VECTOR_COLORS.accent)
-        const label = (position, text) =>
-          add({
-            position,
-            label: vectorLabel(Cesium, text),
-          })
-        for (const position of points) {
-          add({
-            position,
-            point: {
-              pixelSize: 6,
-              color: accent,
-              outlineColor: Cesium.Color.WHITE,
-              outlineWidth: 1,
-              disableDepthTestDistance: Number.POSITIVE_INFINITY,
-            },
-          })
-        }
-        if (mode === 'distance' && points.length >= 2) {
-          add({ polyline: { positions: points, width: 2, material: accent, depthFailMaterial: accent } })
-          const total = geodesicLength(Cesium, points)
-          label(points[points.length - 1], t('measure.total', { value: formatDistance(total) }))
-          setMeasureInfo({ text: t('measure.distance', { value: formatDistance(total) }) })
-        } else if (mode === 'area' && points.length >= 3) {
-          add({
-            polygon: {
-              hierarchy: new Cesium.PolygonHierarchy(points),
-              perPositionHeight: true,
-              material: accent.withAlpha(0.28),
-              outline: true,
-              outlineColor: accent,
-            },
-          })
-          add({ polyline: { positions: [...points, points[0]], width: 2.5, material: accent, depthFailMaterial: accent.withAlpha(0.3) } })
-          const area = planarArea(Cesium, points)
-          const center = Cesium.BoundingSphere.fromPoints(points).center
-          label(center, t('measure.areaLabel', { value: formatArea(area) }))
-          setMeasureInfo({ text: t('measure.area', { value: formatArea(area) }) })
-        } else if (mode === 'height' && points.length === 2) {
-          add({
-            polyline: {
-              positions: points,
-              width: 2,
-              material: accent,
-              depthFailMaterial: accent.withAlpha(0.3),
-            },
-          })
-          const left = Cesium.Cartographic.fromCartesian(points[0])
-          const right = Cesium.Cartographic.fromCartesian(points[1])
-          const delta = right.height - left.height
-          const horizontal = new Cesium.EllipsoidGeodesic(left, right).surfaceDistance
-          const text = t('measure.height', {
-            value: `${delta >= 0 ? '+' : ''}${delta.toFixed(2)} m`,
-            distance: formatDistance(horizontal),
-          })
-          label(points[1], text)
-          setMeasureInfo({ text })
-        } else {
-          setMeasureInfo({ text: t('measure.start') })
-        }
-        descriptor.summary = state.entities.map((entity) => entity.label?.text?.getValue?.()).filter(Boolean).join(' · ')
-        vectorRef.current.refresh(descriptor)
+        drawMeasurePreview({
+          Cesium,
+          viewer,
+          state: measureRef.current,
+          mode,
+          t,
+          vector: vectorRef.current,
+          onInfo: setMeasureInfo,
+        })
         if (toolRef.current === mode) measurePreviewRef.current?.sync(mode)
       }
 
@@ -1005,6 +969,11 @@ const TOOL_WINDOW_OF_MODE = {
         vectorRenderer.drawAgentOverlay(Cesium, viewer, geojson, style, caption, origin)
       const measureAgentOverlay = (Cesium, viewer, args) =>
         vectorRenderer.measureAgentOverlay(Cesium, viewer, args)
+      const parseOverlayRef = React.useRef(null), parseOverlay = (parseOverlayRef.current ??= createParseOverlaySync({
+        getState: () => agentOverlayRef.current, getViewer: () => viewerRef.current,
+        draw: (geojson, style, caption, origin) => drawAgentOverlay(cesiumRef.current, viewerRef.current, geojson, style, caption, origin),
+        onChanged: () => { syncAgentOverlayCount(); markSceneDirty(); saveSceneSnapshot(true) }, t,
+      }))
 
       //#region analysis engine ---------------------------------------------------
       // The engine (profile / flood / sunlight, entity lifecycle, shadow restore) is
@@ -1234,18 +1203,28 @@ const TOOL_WINDOW_OF_MODE = {
             try {
               // Restored commands keep the origin they were saved with, so the
               // Agent/user/import split still holds after a reload.
+              const before = agentOverlayRef.current.drawCommands.length
               drawAgentOverlay(Cesium, viewer, command.geojson, command.style, command.caption, overlayOriginOf(command))
+              // drawAgentOverlay builds a fresh command object; the saved hidden
+              // flag belongs to the restored one, so copy it across.
+              const restored = agentOverlayRef.current.drawCommands[before]
+              if (restored && command.hidden === true) restored.hidden = true
             } catch {
               // A stale annotation is not worth failing the restore.
             }
           }
           for (const command of snapshot.annotations.measure) {
             try {
+              const before = agentOverlayRef.current.measureCommands.length
               measureAgentOverlay(Cesium, viewer, command)
+              const restored = agentOverlayRef.current.measureCommands[before]
+              if (restored && command.hidden === true) restored.hidden = true
             } catch {
               // Same for a stale measurement.
             }
           }
+          // Hidden commands hide their entities once those exist again.
+          applyOverlayHidden(agentOverlayRef.current)
           for (const item of snapshot.shaders) {
             try {
               await shaderCommand({ action: 'apply', preset: item.preset, layer: item.layer, ...(item.params ?? {}) })
@@ -1276,7 +1255,6 @@ const TOOL_WINDOW_OF_MODE = {
         }
       }
       //#endregion scene snapshot
-
       function clearLiveSceneForInit() {
         const viewer = viewerRef.current
         for (const id of [...shaderEntriesRef.current.keys()]) detachShaderForLayer(id, false)
@@ -1294,7 +1272,6 @@ const TOOL_WINDOW_OF_MODE = {
         clearAnalysis()
         vectorRef.current?.clearSelection?.()
       }
-
       function isCleanRasterScene() {
         return (
           layersRef.current.length === 0 &&
@@ -1306,7 +1283,6 @@ const TOOL_WINDOW_OF_MODE = {
           measureRef.current.entities.length === 0
         )
       }
-
       function resolveInitialSceneForMount(rawProp, currentSessionId) {
         const pending = initialSceneCoordinator.consumePending(currentSessionId)
         if (pending?.active) return pending
@@ -1316,7 +1292,6 @@ const TOOL_WINDOW_OF_MODE = {
         }
         return null
       }
-
       async function applyInitialScene(normalized, catalogOverride = null) {
         const catalog = catalogOverride ?? baseCatalogRef.current ?? { config: sourcesRef.current, defaults }
         const Cesium = cesiumRef.current
@@ -1357,12 +1332,10 @@ const TOOL_WINDOW_OF_MODE = {
           normalized,
         )
       }
-
       function layerLabel(tileset) {
         const found = layersRef.current.find((entry) => entry.tileset === tileset)
         return found ? found.name : t('model.unnamed')
       }
-
       /** Readable description of the object under a screen position. */
       // Canvas picking / measure click loop lives in src/client/scene/pointer-tools.js.
       const pointerTools = createPointerTools({        getCesium: () => cesiumRef.current,
@@ -1396,7 +1369,6 @@ const TOOL_WINDOW_OF_MODE = {
         t,
       })
       measurePreviewRef.current = measurePreview
-
       function resetView() {
         const Cesium = cesiumRef.current
         const viewer = viewerRef.current
@@ -1409,7 +1381,6 @@ const TOOL_WINDOW_OF_MODE = {
           ...(Cesium.Matrix4?.IDENTITY ? { endTransform: Cesium.Matrix4.IDENTITY } : {}),
         })
       }
-
       // Capture-HUD text painter lives in src/client/scene/capture-hud.js; the
       // refs are injected so this file stays inside its line budget.
       const drawCaptureOverlay = createCaptureHud({
@@ -1458,7 +1429,7 @@ const TOOL_WINDOW_OF_MODE = {
       }
 
       // v1.7 P0 tour: bookmark stops play through the panel (captions + flights +
-      // take-over); the Agent's six tools are untouched.
+      // take-over); the Agent's scene tools are untouched.
       const tour = useTour({
         t,
         showToast,
@@ -1745,11 +1716,14 @@ const TOOL_WINDOW_OF_MODE = {
        * The single command dispatcher shared by the Agent bridge and (where it
        * makes sense) the panel UI. Every failure throws a model-readable error.
        */
-      // The command dispatcher lives in src/client/scene/command-bridge.js.
       const commandBridge = createCommandBridge({
-        getCesium: () => cesiumRef.current, getViewer: () => viewerRef.current,
-        getSources: () => sourcesRef.current, getLayers: () => layersRef.current,
-        getMeta: () => metaRef.current, getAgentOverlays: () => agentOverlayRef.current,
+        getSession: () => sessionRef.current,
+        getCesium: () => cesiumRef.current,
+        getViewer: () => viewerRef.current,
+        getSources: () => sourcesRef.current,
+        getLayers: () => layersRef.current,
+        getMeta: () => metaRef.current,
+        getAgentOverlays: () => agentOverlayRef.current,
         getSelection: peekLiveSelection,
         t,
         findLayer,
@@ -1834,7 +1808,7 @@ const TOOL_WINDOW_OF_MODE = {
           try { payload = JSON.parse(event.data) } catch { return }
           if (!payload?.id) return
           // Per-command watchdogs: a command that never settles must not wedge later commands.
-          const commandBudgets = { capture: 40000, report: 45000, load: 40000 }
+          const commandBudgets = { capture: 40000, report: 45000, load: 40000, extract: 240000 }
           commandChainRef.current = commandChainRef.current
             .then(async () => {
               if (cancelledIds.has(payload.id)) return
@@ -2312,21 +2286,8 @@ const TOOL_WINDOW_OF_MODE = {
         viewer.scene.requestRender?.()
       }, [phase, resolvedDark, activeImageryId])
 
-      const button = (label, onClick, active, extra, title) =>
-        h(
-          'button',
-          { type: 'button', className: `mv-btn${active ? ' on' : ''}${extra ? ` ${extra}` : ''}`, onClick, title },
-          label,
-        )
-      const menu = (id, label, items, active) =>
-        h(
-          'div',
-          { key: id, className: 'mv-menu mv-data-menu' },
-          button(`${label} ▾`, () => setOpenMenu(openMenu === id ? null : id), active),
-          openMenu === id ? h('div', { className: 'mv-menu-panel mv-glass' }, items) : null,
-        )
-
-      const status = busy || (phase === 'loading' ? t('panel.status.loading') : t('panel.status.ready'))
+      // No idle badge: a permanent "ready" says nothing. Only loading/busy work earns a label.
+      const status = busy || (phase === 'loading' ? t('panel.status.loading') : '')
       // v1.7 P0: the HUD keeps five readouts by default; the detailed mode
       // (Settings → Appearance, off by default) restores the old telemetry.
       const hudLabels = {
@@ -2391,11 +2352,68 @@ const TOOL_WINDOW_OF_MODE = {
           ? { key: 'scene-details', node: sceneDetails.element }
           : null
 
+      const overlayActions = createOverlayActions({
+        t,
+        confirm,
+        showToast,
+        getState: () => agentOverlayRef.current,
+        clear: clearAgentOverlays,
+        remove: (kind, index) => removeAgentOverlay(agentOverlayRef.current, viewerRef.current, kind, index),
+        onChanged: () => {
+          syncAgentOverlayCount()
+          markSceneDirty()
+          saveSceneSnapshot(true)
+        },
+      })
+
+      // v1.8 IA: data entry and per-layer properties are dialogs (WP2 / WP3).
+      // They live above the rail so every entry point funnels through one surface.
+      const [addLayerRequest, setAddLayerRequest] = React.useState(null)
+      const [layerProps, setLayerProps] = React.useState(null)
+      const [chromeHidden, toggleChrome] = useChromeVisibility()
+      const openAddLayer = (kind) => setAddLayerRequest({ kind: kind ?? null, token: Date.now() })
+      const openLayerShader = (layer, entry) => {
+        workbench.loadEntry(entry ?? { layer: layer.name, layerId: layer.id, preset: 'height-false-color' })
+        setShaderOpen(true)
+      }
+      // The row passes its kind: draw and measure live in one list, so deriving
+      // the kind from the index alone would hide the wrong command.
+      const selectOverlayFeature = (overlayIndex, featureIndex) => {
+        const command = agentOverlayRef.current.drawCommands[overlayIndex]
+        const feature = command?.geojson?.features?.[featureIndex]
+        if (command && feature) vectorRef.current?.selectByFeature?.(command, feature)
+      }
+      const flyOverlay = (kind, index) =>
+        flyToAgentOverlay(agentOverlayRef.current, viewerRef.current, cesiumRef.current, kind, index)
+      const toggleOverlayVisible = (kind, index, visible) => {
+        setAgentOverlayHidden(agentOverlayRef.current, kind, index, !visible)
+        markSceneDirty()
+        saveSceneSnapshot(true)
+      }
+
+      const header = consoleHeader({
+        t,
+        activeTab: activePanelTab,
+        lastTab: lastPanelTabRef.current,
+        windows: workspace.windows,
+        toolIndexShown,
+      })
+      const closeAction = consoleCloseAction({
+        t,
+        activeTab: activePanelTab,
+        analysis,
+        reportPreview,
+        hasObject: Boolean(objectPanel?.key),
+        onCloseAnalysis: () => clearAnalysis(),
+        onCloseReport: () => setReportPreview(null),
+        onCloseObject: () => (vectorSelection ? vectorRef.current?.clearSelection() : sceneDetails.close()),
+      })
+
       return h(
         'div',
         {
           ref: rootRef,
-          className: `mv-root${docked ? ' mv-docked' : ''}`,
+          className: `mv-root${docked ? ' mv-docked' : ''}${chromeHidden ? ' mv-chrome-hidden' : ''}`,
           'data-mv-scheme': resolvedDark ? 'dark' : 'light',
           onDragOver: (event) => {
             if (!isVectorDrag(event.dataTransfer)) return
@@ -2426,84 +2444,231 @@ const TOOL_WINDOW_OF_MODE = {
           : null,
         h('div', { key: 'credits', ref: creditRef, className: 'mv-credits' }),
         h(Compass, { key: 'compass', getViewer: () => viewerRef.current, t }),
-        h(
-          'div',
-          { key: 'top', className: `mv-top${openMenu ? ' menu-open' : ''}` },
-          h(
-            'div',
-            { className: 'mv-brand mv-glass' },
-            h(ViewerIcon, { size: 18 }),
-            h('b', null, t('panel.title')),
-            h('span', null, status),
-          ),
-          h(
-            'div',
-            { ref: menuRef, className: 'mv-actions mv-glass' },
-            menu(
-              'data',
-              t('btn.data'),
-              dataMenuItems({
-                h,
-                MenuItem,
-                t,
-                recentDirs,
-                recentUrls,
-                agentOverlayCount,
-                closeMenu: () => setOpenMenu(null),
-                onOpenLocal: pickLocal,
-                onOpenRecentDirectory: openRecentDirectory,
-                onOpenRecentUrl: openRecentUrl,
-                // Scoped to agent-created overlays only: the label now matches what
-                // the action really deletes (audit A2).
-                onClearAgent: () => {
-                  const stats = overlayStats(agentOverlayRef.current)
-                  clearAgentOverlays('all', { origin: 'agent' })
-                  showToast(t('agent.clearedOverlays', { n: stats.agentDraw + stats.agentMeasure }))
-                },
-                onToggleUrlBar: () => setUrlBar((value) => !value),
-              }),
-            ),
-            h('i', { key: 's1', className: 'mv-sep' }),
-            // Batch B1: four domain toggles (工具 / 图层 / 分析 / 视图). Their labels
-            // collapse to icons in a narrow dock; selection lives in the Tools card.
-            h(ToolbarQuick, {
-              t,
-              showLayers: activePanelTab === 'layers',
-              showTools: activePanelTab === 'tools',
-              showResult: activePanelTab === 'result',
-              onToggleLayers: () => {
-                if (!showLayers) updateSettings({ showLayers: true })
-                requestDock('layers')
-              },
-              onToggleTools: () => {
-                if (!showTools) setShowTools(true)
-                requestDock('tools')
-              },
-              onOpenResult: () => requestDock('result'),
-            }),
-            menu(
-              'output',
-              t('btn.output'),
-              outputMenuItems({
-                h,
-                MenuItem,
-                t,
-                showHud,
-                fullscreen,
-                sessionId,
-                docked,
-                closeMenu: () => setOpenMenu(null),
-                onScreenshot: screenshot,
-                onReport: openSceneReport,
-                onToggleHud: () => updateSettings({ showHud: !showHud }),
-                onResetView: resetView,
-                onToggleFullscreen: toggleDomFullscreen,
-                onAskAgent: askAgent,
-                onOpenBeside: openBeside,
-              }),
-            ),
-            h(ToolbarSettings, { t, setSettingsOpen }),
-          ),
+        h(ChromeShell, { key: 'chrome', hidden: chromeHidden },
+          h(TopBar, {
+            key: 'top',
+            t,
+            panelLabel: header.panelLabel,
+            panelDetail: header.panelDetail,
+            onBack: () => { setToolIndexShown(true); if (header.toolId) workspace.closeTool(header.toolId) },
+            ...closeAction,
+            onToggleChrome: toggleChrome,
+          menuRef,
+          openMenu,
+          setOpenMenu,
+          data: {
+            recentDirs,
+            recentUrls,
+            agentOverlayCount,
+            onAddLayer: openAddLayer,
+            onImportVector: () => openAddLayer('vector'),
+            onOpenLocal: pickLocal,
+            onOpenRecentDirectory: openRecentDirectory,
+            onOpenRecentUrl: openRecentUrl,
+            // Scoped to agent-created overlays only: the label matches what the
+            // action really deletes (audit A2).
+            onClearAgent: () => {
+              const stats = overlayStats(agentOverlayRef.current)
+              clearAgentOverlays('all', { origin: 'agent' })
+              showToast(t('agent.clearedOverlays', { n: stats.agentDraw + stats.agentMeasure }))
+            },
+            onToggleUrlBar: () => setUrlBar((value) => !value),
+          },
+          view: {
+            showHud,
+            fullscreen,
+            onResetView: resetView,
+            onToggleHud: () => updateSettings({ showHud: !showHud }),
+            onToggleFullscreen: toggleDomFullscreen,
+            onShowSceneDetails: sceneDetails.open,
+            onToggleChrome: toggleChrome,
+          },
+          output: {
+            sessionId,
+            docked,
+            canExportVector: agentOverlayCount > 0,
+            onScreenshot: screenshot,
+            onReport: openSceneReport,
+            onExportVector: () => vectorExport.download(),
+            onAskAgent: askAgent,
+            onOpenBeside: openBeside,
+          },
+          quick: {
+            showLayers: activePanelTab === 'layers',
+            showTools: activePanelTab === 'tools',
+            showResult: activePanelTab === 'result',
+            // D8: nothing to show yet, so the destination stays inert.
+            resultDisabled: !analysis && !reportPreview,
+            resultUnread: Boolean(dockUnread?.result) && activePanelTab !== 'result',
+            onToggleLayers: () => {
+              if (!showLayers) updateSettings({ showLayers: true })
+              requestDock('layers')
+            },
+            onToggleTools: () => {
+              if (!showTools) setShowTools(true)
+              requestDock('tools')
+            },
+            showPlaces: activePanelTab === 'places',
+            onTogglePlaces: () => requestDock('places'),
+            onOpenResult: () => requestDock('result'),
+          },
+          onOpenSettings: () => setSettingsOpen(true),
+        }),
+        h(RightStack, {
+          t,
+          surfaceId,
+          sessionId,
+          docked,
+          busy: Boolean(measureMode || tool === 'annotation'),
+          dockRequest,
+          objectPanel,
+          onActiveTab: (tab) => {
+            if (tab) lastPanelTabRef.current = tab
+            setActivePanelTab(tab)
+          },
+          onUnread: setDockUnread,
+          showToolIndex: toolIndexShown,
+          onShowToolIndex: setToolIndexShown,
+          openWindows: workspace.windows,
+          onSelectTool: (id) => {
+            setToolIndexShown(false)
+            workspace.selectTool(id)
+          },
+          onCloseToolWindow: (id) => {
+            setToolIndexShown(true)
+            workspace.closeTool(id)
+          },
+          onToggleMinimizeTool: workspace.toggleMinimize,
+          onToggleExpandTool: workspace.toggleExpand,
+          analysis,
+          reportPreview,
+          onCloseReport: () => setReportPreview(null),
+          analysisHover: profileHover,
+          onAnalysisHover: (index) => {
+            setProfileHover(index)
+            profileEdit.setHover(index)
+          },
+          onCloseAnalysis: () => clearAnalysis(),
+          showLayers,
+          showTools,
+          placesPanel: {
+            url: meta?.placesUrl,
+            onFly: (place) => {
+              const started = flyToBbox(viewerRef.current, cesiumRef.current, placeBounds(place))
+              if (started) setEmptyDismissed(true)
+              return started
+            },
+          },
+          layersPanel: {
+            config: sources,
+            settings: sources?.settings ?? {},
+            layers,
+            vectorExport,
+            onCollapse: () => updateSettings({ showLayers: false }),
+            onSelectTerrain: changeTerrain,
+            onSelectImagery: changeImagery,
+            terrainError,
+            onRetryTerrain: () => applyTerrain(sourcesRef.current?.settings?.terrain ?? null, true),
+            onFlyLayer: flyToLayer,
+            onFrameAll: () => frameAllLayers(viewerRef.current, cesiumRef.current, layersRef.current),
+            onToggleLayer: toggleLayer,
+            onRemoveLayer: removeLayer,
+            shaderActive,
+            onEditLayerShader: openLayerShader,
+            onAddLayer: openAddLayer,
+            onOpenLayerProperties: (selection) => setLayerProps(selection),
+            onOverlayRemove: removeOverlay,
+            onOverlayVisible: setOverlayVisible,
+            onOverlayMove: moveOverlay,
+            rasterFrames,
+            onSelectRasterFrame: (id, index) => {
+              void rasterFrameController.selectFrame(id, index)
+            },
+            agentOverlays: buildAgentOverlayList(agentOverlayRef.current),
+            overlayDetails: buildAgentOverlayDetails(agentOverlayRef.current),
+            overlayExtrusions: buildAgentOverlayExtrusions(agentOverlayRef.current),
+            onToggleOverlayExtrude: (overlayIndex) => annotations.toggleLayerExtrusion(overlayIndex),
+            onToggleOverlayVisible: toggleOverlayVisible,
+            onQuickAnnotate: () => {
+              requestToolWindow('annotation')
+              requestDock('tools', 'activate')
+            },
+            onOpenMeasure: () => {
+              requestToolWindow('measure')
+              requestDock('tools', 'activate')
+            },
+            onSelectAgentFeature: selectOverlayFeature,
+            onFlyAgentFeature: (overlayIndex, featureIndex) => {
+              const feature = agentOverlayRef.current.drawCommands[overlayIndex]?.geojson?.features?.[featureIndex]
+              return flyToOverlayFeature(viewerRef.current, cesiumRef.current, feature)
+            },
+            onRemoveAgentFeature: (overlayIndex, featureIndex) => annotations.removeFeature(overlayIndex, featureIndex),
+            onFlyAgentOverlay: flyOverlay,
+            // Scoped clears and row removals share one policy module: every
+            // destructive overlay action asks first and reports afterwards.
+            onClearAnnotations: overlayActions.onClearAnnotations,
+            onClearMeasurements: overlayActions.onClearMeasurements,
+            onClearImports: overlayActions.onClearImports,
+            onRemoveAgentOverlay: overlayActions.onRemoveAgentOverlay,
+            onExportOverlay: (index) => vectorExport.downloadOverlay(index),
+            onSendOverlay: (index) => vectorExport.sendOverlay(index),
+            canSend: vectorExport.canSend(),
+            onShowSceneDetails: sceneDetails.open,
+            swipeState: swipe.state,
+            onSwipeLayer: swipe.toggle3d,
+            onOverlaySwipe: swipe.toggleRaster,
+          },
+          toolsPanel: {
+            tool,
+            analysis,
+            shaderActive,
+            openRequest: toolRequest,
+            onCollapse: () => setShowTools(false),
+            onStartTool: (mode) => setToolMode(mode),
+            onClearMeasure: clearAllMeasurements,
+            onStartProfile: (options) => profileTool.start(options),
+            onStartAnnotation: annotationTool.start,
+            onSyncParse: parseOverlay.sync,
+            onClearAnalysis: () => clearAnalysis(),
+            onOpenEffect: () => setShaderOpen(true),
+            onOpenShader: () => setShaderOpen(true),
+            onResetAllShaders: workbench.resetAll,
+            getCesium: () => cesiumRef.current, getViewer: () => viewerRef.current,
+            getSession: () => sessionRef.current,
+            getLayers: () => layersRef.current,
+            getMeta: () => metaRef.current,
+            layers,
+            swipe,
+            renderSnapshot,
+            // Camera bookmarks: panel-managed list, storage in localStorage.
+            getCurrentView: () => currentSceneSnapshot()?.view ?? null,
+            onFlyView: (view) => flyToBookmark(viewerRef.current, cesiumRef.current, view),
+            onStartTour: tour.start,
+            showToast,
+            runAnalysis: analyzeCommand,
+            getTerrainActive: () => Boolean(sourcesRef.current?.settings?.terrain),
+            getOverlayRows: () => {
+              const rows = overlayRowsWithEntities(agentOverlayRef.current)
+              const manual = manualMeasurementRow(measureRef.current.entities, t('measure.objectRow'), measureInfo?.text ?? '')
+              return manual ? [...rows, manual] : rows
+            },
+            onActivateSelection: () => { setToolMode(null); selectionApiRef.current?.cancel?.() },
+            onRemoveOverlayRows: (rows) => {
+              const manual = Array.isArray(rows) && rows.some((row) => row.kind === 'manual')
+              if (manual) clearMeasure()
+              const removed = removeAgentOverlayRows(agentOverlayRef.current, viewerRef.current, rows)
+              syncAgentOverlayCount()
+              markSceneDirty()
+              saveSceneSnapshot(true)
+              return removed + (manual ? 1 : 0)
+            },
+            onAskSelection: (options) => askAgentService.askSelection(options),
+            onParseSelection: () => {
+              requestToolWindow('parse', { aoiSeq: (toolRequest?.aoiSeq ?? 0) + 1 })
+              requestDock('tools', 'activate')
+            },
+          },
+        }),
         ),
         urlBar
           ? h(UrlBar, {
@@ -2553,189 +2718,18 @@ const TOOL_WINDOW_OF_MODE = {
           t,
           showToast,
           onMeasure: measureFromSelection,
-          onVisionCommit: (ground) => { getSelectionTool(viewerRef.current, { getCesium: () => cesiumRef.current, t, showToast })?.commitVision(ground); workspace.openTool('select') },
-          onVisionManual: () => workspace.openTool('select'),
           onSelectArea: (card) => {
             const viewerNow = viewerRef.current
             if (!viewerNow || !card?.point) return
             const selectionTool = getSelectionTool(viewerNow, { getCesium: () => cesiumRef.current, t, showToast })
             selectionTool?.selectAreaAround?.({ lon: card.point.lon, lat: card.point.lat, radiusM: 15, height: card.point.surface_height_m ?? 0 })
-            workspace.openTool('select')
+            setToolIndexShown(false); workspace.openTool('select'); requestDock('tools', 'activate')
           },
         }),
         tour.element,
         swipe.element,
-        h(RightStack, {
-          t,
-          surfaceId,
-          sessionId,
-          docked,
-          busy: Boolean(measureMode || tool === 'annotation'),
-          dockRequest,
-          objectPanel,
-          onActiveTab: setActivePanelTab,
-          openWindows: workspace.windows,
-          onSelectTool: workspace.selectTool,
-          onCloseToolWindow: workspace.closeTool,
-          onToggleMinimizeTool: workspace.toggleMinimize,
-          onToggleExpandTool: workspace.toggleExpand,
-          analysis,
-          reportPreview,
-          onCloseReport: () => setReportPreview(null),
-          analysisHover: profileHover,
-          onAnalysisHover: (index) => {
-            setProfileHover(index)
-            profileEdit.setHover(index)
-          },
-          onCloseAnalysis: () => clearAnalysis(),
-          showLayers,
-          showTools,
-          layersPanel: {
-            config: sources,
-            settings: sources?.settings ?? {},
-            layers,
-            annotations: { drawn_features: agentOverlayRef.current.drawnFeatures, measured_points: agentOverlayRef.current.measuredCount },
-            vectorExport,
-            onCollapse: () => updateSettings({ showLayers: false }),
-            onSelectTerrain: changeTerrain,
-            onSelectImagery: changeImagery,
-            terrainError,
-            onRetryTerrain: () => applyTerrain(sourcesRef.current?.settings?.terrain ?? null, true),
-            onFlyLayer: flyToLayer,
-            onFrameAll: () => frameAllLayers(viewerRef.current, cesiumRef.current, layersRef.current),
-            onToggleLayer: toggleLayer,
-            onInspectLayer: inspectLayer,
-            onRemoveLayer: removeLayer,
-            shaderActive,
-            onEditLayerShader: (layer, entry) => {
-              workbench.loadEntry(entry ?? { layer: layer.name, layerId: layer.id, preset: 'height-false-color' })
-              setShaderOpen(true)
-            },
-            onOverlayAdd: addOverlay,
-            onOverlayRemove: removeOverlay,
-            onOverlayOpacity: setOverlayOpacity,
-            onOverlayVisible: setOverlayVisible,
-            onOverlayMove: moveOverlay,
-            rasterFrames,
-            onSelectRasterFrame: (id, index) => {
-              void rasterFrameController.selectFrame(id, index)
-            },
-            onImportVector: importVectorData,
-            onPickLocalTiles: () => workbench.pickLocalTiles({ withMeta: true }),
-            onOpenLocal: workbench.openLocal,
-            onOpenUrl: workbench.openUrl,
-            recentDirs,
-            onOpenRecent: workbench.openRecent,
-            // Vector-group ✕: one explicit confirmation that names the counts and
-            // the fact that local imports / hand-drawn features are included.
-            // Returns a third choice only when both kinds exist (audit A1).
-            onClearVector: () => {
-              const stats = overlayStats(agentOverlayRef.current)
-              const total = stats.draw + stats.measure
-              if (total === 0) return
-              void confirm({
-                title: t('confirm.clearVectorTitle'),
-                message: t('confirm.clearVectorMessage', { drawn: stats.draw, measured: stats.measure }),
-                detail:
-                  stats.importDraw + stats.userDraw > 0
-                    ? t('confirm.clearVectorIncludesUser', { user: stats.importDraw + stats.userDraw })
-                    : t('confirm.clearVectorUndo'),
-                confirmLabel: t('confirm.clearAll'),
-                cancelLabel: t('btn.cancel'),
-                secondaryLabel: stats.draw > 0 && stats.measure > 0 ? t('confirm.clearMeasureOnly') : '',
-                danger: true,
-              }).then((choice) => {
-                if (choice === true) {
-                  clearAgentOverlays('all')
-                  showToast(t('toast.vectorCleared'))
-                } else if (choice === 'secondary') {
-                  clearAgentOverlays('measure')
-                  showToast(t('toast.measureCleared'))
-                }
-              })
-            },
-            agentOverlays: buildAgentOverlayList(agentOverlayRef.current),
-            overlayDetails: buildAgentOverlayDetails(agentOverlayRef.current),
-            overlayExtrusions: buildAgentOverlayExtrusions(agentOverlayRef.current),
-            onToggleOverlayExtrude: (overlayIndex) => annotations.toggleLayerExtrusion(overlayIndex),
-            onQuickAnnotate: () => {
-              setToolRequest((prev) => ({ id: 'annotation', seq: (prev?.seq ?? 0) + 1 }))
-            },
-            onSelectAgentFeature: (overlayIndex, featureIndex) => {
-              const command = agentOverlayRef.current.drawCommands[overlayIndex]
-              const feature = command?.geojson?.features?.[featureIndex]
-              if (command && feature) vectorRef.current?.selectByFeature?.(command, feature)
-            },
-            onFlyAgentFeature: (overlayIndex, featureIndex) => {
-              const feature = agentOverlayRef.current.drawCommands[overlayIndex]?.geojson?.features?.[featureIndex]
-              return flyToOverlayFeature(viewerRef.current, cesiumRef.current, feature)
-            },
-            onRemoveAgentFeature: (overlayIndex, featureIndex) => annotations.removeFeature(overlayIndex, featureIndex),
-            onFlyAgentOverlay: (kind, index) =>
-              flyToAgentOverlay(agentOverlayRef.current, viewerRef.current, cesiumRef.current, kind, index),
-            onRemoveAgentOverlay: (kind, index) => {
-              if (!removeAgentOverlay(agentOverlayRef.current, viewerRef.current, kind, index)) return
-              syncAgentOverlayCount()
-              markSceneDirty()
-              saveSceneSnapshot(true)
-            },
-            onShowSceneDetails: sceneDetails.open,
-            swipeState: swipe.state,
-            onSwipeLayer: swipe.toggle3d,
-            onOverlaySwipe: swipe.toggleRaster,
-          },
-          toolsPanel: {
-            tool,
-            analysis,
-            shaderActive,
-            openRequest: toolRequest,
-            onCollapse: () => setShowTools(false),
-            onStartTool: (mode) => setToolMode(mode),
-            onClearMeasure: clearAllMeasurements,
-            onStartProfile: (options) => profileTool.start(options),
-            onStartAnnotation: annotationTool.start,
-            onAdoptParse: annotations.adoptCollection,
-            onClearAnalysis: () => clearAnalysis(),
-            onOpenEffect: () => setShaderOpen(true),
-            onOpenShader: () => setShaderOpen(true),
-            onResetAllShaders: workbench.resetAll,
-            getCesium: () => cesiumRef.current,
-            getViewer: () => viewerRef.current,
-            getLayers: () => layersRef.current,
-            getMeta: () => metaRef.current,
-            layers,
-            swipe,
-            renderSnapshot,
-            // Camera bookmarks: panel-managed list, storage in localStorage.
-            getCurrentView: () => currentSceneSnapshot()?.view ?? null,
-            onFlyView: (view) => flyToBookmark(viewerRef.current, cesiumRef.current, view),
-            onStartTour: tour.start,
-            showToast,
-            runAnalysis: analyzeCommand,
-            getTerrainActive: () => Boolean(sourcesRef.current?.settings?.terrain),
-            getOverlayRows: () => {
-              const rows = overlayRowsWithEntities(agentOverlayRef.current)
-              const manual = manualMeasurementRow(measureRef.current.entities, t('measure.objectRow'), measureInfo?.text ?? '')
-              return manual ? [...rows, manual] : rows
-            },
-            onActivateSelection: () => { setToolMode(null); selectionApiRef.current?.cancel?.() },
-            onRemoveOverlayRows: (rows) => {
-              const manual = Array.isArray(rows) && rows.some((row) => row.kind === 'manual')
-              if (manual) clearMeasure()
-              const removed = removeAgentOverlayRows(agentOverlayRef.current, viewerRef.current, rows)
-              syncAgentOverlayCount()
-              markSceneDirty()
-              saveSceneSnapshot(true)
-              return removed + (manual ? 1 : 0)
-            },
-            onAskSelection: (options) => askAgentService.askSelection(options),
-            onParseSelection: () => {
-              setToolRequest((prev) => ({ id: 'parse', aoiSeq: (prev?.aoiSeq ?? 0) + 1, seq: (prev?.seq ?? 0) + 1 }))
-            },
-            onVisionSelect: () => { selectionApiRef.current?.requestVision?.(); setToolMode(null); setShowTools(false) },
-          },
-        }),
-        phase === 'ready' && layers.length === 0 && !emptyDismissed && !restoringScene
+        h(ChromeA11y, { key: 'chrome-a11y', t, status, hidden: chromeHidden, onShow: toggleChrome }),
+        phase === 'ready' && layers.length === 0 && !emptyDismissed && openMenu !== 'view' && !restoringScene
           ? h(
               'div',
               { key: 'empty', className: 'mv-overlay' },
@@ -2802,71 +2796,76 @@ const TOOL_WINDOW_OF_MODE = {
               ),
             )
           : null,
+        h(ProfileBar, {
+          key: 'profile-bar', t, analysis, hidden: Boolean(measureInfo),
+          resultOpen: activePanelTab === 'result',
+          onOpenResult: () => requestDock('result', 'activate'),
+          onRedraw: () => profileTool.start(), onClear: () => clearAnalysis(),
+        }),
         // aria-live: screen readers announce scene feedback without stealing focus.
         toast
           ? h('div', { key: 'toast', className: 'mv-toast', role: 'status', 'aria-live': 'polite' }, toast)
           : null,
+        // v1.8: one surface for adding data, one for per-layer properties.
+        h(SceneDialogs, {
+          key: 'scene-dialogs',
+          t,
+          request: addLayerRequest,
+          selection: layerProps,
+          layers,
+          config: sources,
+          settings: sources?.settings ?? {},
+          agentOverlays: buildAgentOverlayList(agentOverlayRef.current),
+          overlayDetails: buildAgentOverlayDetails(agentOverlayRef.current),
+          shaderActive,
+          workbench,
+          recentDirs,
+          onCloseAdd: () => setAddLayerRequest(null),
+          onCloseProps: () => setLayerProps(null),
+          onOverlayAdd: addOverlay,
+          onImportVector: importVectorData,
+          onFlyLayer: flyToLayer,
+          onToggleLayer: toggleLayer,
+          onInspectLayer: inspectLayer,
+          onOverlayOpacity: setOverlayOpacity,
+          onOverlayVisible: setOverlayVisible,
+          onEditLayerShader: openLayerShader,
+          onSelectAgentFeature: selectOverlayFeature,
+          onExportOverlay: (index) => vectorExport.downloadOverlay(index),
+          onFlyAgentOverlay: flyOverlay,
+        }),
         // Shared destructive-action confirmation (focus trap, Esc = cancel).
         confirmDialog,
-        scan
-          ? h(ScanDialog, {
-              key: 'scan',
-              scan,
-              t,
-              onClose: () => setScan(null),
-              onSelect: (item) =>
-                addTileset(item.url, item.name.split(/[\\/]/).filter(Boolean).slice(-2).join('/'), {
-                  kind: 'local',
-                  path: net.joinLocalPath(scan.dir, item.name),
-                }),
-            })
-          : null,
-        health
-          ? h(HealthDialog, {
-              key: 'health',
-              state: health,
-              messages: t,
-              onClose: closeHealth,
-              onCopy: async () => {
-                const path = health.reportPath ?? health.report?.reportPath
-                if (!path) return
-                try {
-                  await navigator.clipboard.writeText(path)
-                  showToast(t('health.copied'))
-                } catch {
-                  showToast(t('health.copyFailed'))
-                }
-              },
-            })
-          : null,
-        settingsOpen && sources && defaults
-          ? h(SourcesDialog, {
-              key: 'settings',
-              config: sources,
-              defaults,
-              environmentDark,
-              themeMode,
-              messages: t,
-              meta,
-              bridgeOn,
-              bridgeReload,
-              onPickLocal: pickLocalTiles,
-              onSave: saveSources,
-              onClose: () => setSettingsOpen(false),
-              askConfirm: confirm,
-              notify: showToast,
-            })
-          : null,
-        accessRequest
-          ? h(PathAccessDialog, {
-              key: 'access',
-              request: accessRequest,
-              busy: accessBusy,
-              t,
-              onAllow: allowPathAccess,
-              onDeny: () => settleAccess({ allowed: false, message: t('access.denied') }),
-            })
-          : null,
+        h(ViewerDialogs, {
+          key: 'viewer-dialogs',
+          t,
+          scan,
+          onCloseScan: () => setScan(null),
+          onSelectScanItem: (item) =>
+            addTileset(item.url, item.name.split(/[\\/]/).filter(Boolean).slice(-2).join('/'), {
+              kind: 'local',
+              path: net.joinLocalPath(scan.dir, item.name),
+            }),
+          health,
+          onCloseHealth: closeHealth,
+          notify: showToast,
+          settingsOpen,
+          sources,
+          defaults,
+          environmentDark,
+          themeMode,
+          meta,
+          bridgeOn,
+          bridgeReload,
+          onPickLocalTiles: pickLocalTiles,
+          onSaveSources: saveSources,
+          onCloseSettings: () => setSettingsOpen(false),
+          askConfirm: confirm,
+          accessRequest,
+          accessBusy,
+          onAllowAccess: allowPathAccess,
+          onDenyAccess: () => settleAccess({ allowed: false, message: t('access.denied') }),
+        }),
         imageryBusy || terrainBusy
           ? h('div', { key: 'busy', className: 'mv-measure mv-glass', style: { bottom: '44px' } }, t('toast.loadingData'))
           : null,

@@ -518,6 +518,9 @@ const BUSINESS_VOCABULARY_BASELINE = Object.freeze({
   'src/host/fs-util.js': Object.freeze({ lines: 1, occurrences: 1 }),
   'src/host/inspect/analyze.js': Object.freeze({ lines: 1, occurrences: 1 }),
   'src/host/vision.js': Object.freeze({ lines: 1, occurrences: 1 }),
+  'src/host/vision/instances.js': Object.freeze({ lines: 1, occurrences: 1 }),
+  'src/host/vision/prompts.js': Object.freeze({ lines: 1, occurrences: 1 }),
+  'src/shared/taxonomy.js': Object.freeze({ lines: 1, occurrences: 1 }),
 })
 
 /** Case-insensitive business vocabulary: `facade`, `FACTS`, `OSGB`. */
@@ -735,7 +738,7 @@ test('静态契约：src/** 业务词汇零新增（全局业务词汇基线 all
   assert.ok(modules.length >= 100, `应扫描到全部 authored 模块，实际仅 ${modules.length}`)
 
   const baselinePaths = Object.keys(BUSINESS_VOCABULARY_BASELINE)
-  assert.equal(baselinePaths.length, 8, `基线应登记 8 个既有文件，实际 ${baselinePaths.length}`)
+  assert.equal(baselinePaths.length, 11, `基线应登记 11 个既有文件，实际 ${baselinePaths.length}`)
   for (const baselinePath of baselinePaths) {
     assert.ok(
       modules.some((mod) => mod.path === baselinePath),
@@ -744,13 +747,13 @@ test('静态契约：src/** 业务词汇零新增（全局业务词汇基线 all
   }
   assert.equal(
     baselinePaths.reduce((sum, p) => sum + BUSINESS_VOCABULARY_BASELINE[p].lines, 0),
-    16,
-    '基线行数合计应为实测的 16 行',
+    19,
+    '基线行数合计应为实测的 19 行',
   )
   assert.equal(
     baselinePaths.reduce((sum, p) => sum + BUSINESS_VOCABULARY_BASELINE[p].occurrences, 0),
-    20,
-    '基线 occurrence 合计应为实测的 20 处',
+    23,
+    '基线 occurrence 合计应为实测的 23 处',
   )
 
   assertNoBusinessVocabulary(modules)

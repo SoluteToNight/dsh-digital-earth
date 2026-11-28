@@ -26,6 +26,7 @@ const TOOL_KEYS = [
   'earth_measure',
   'earth_analyze',
   'earth_shader',
+  'earth_extract',
 ]
 const SERVICE_METHODS = [
   'registerOverlay',
@@ -112,11 +113,11 @@ test('apply：末尾用 ctx.effect 提供 digitalEarthClient，版本与 12 方�
   assert.ok(effect, `缺少 ctx.effect 标签 ${SERVICE_LABEL}`)
   assert.equal(typeof effect.disposer, 'function', 'effect 必须拿到 provide 返回的 disposer')
 
-  // Registered after the six frozen Agent tool rows, and none of them moved.
+  // Registered after the seven Agent tool rows, and none of them moved.
   const provideAt = harness.sequence.indexOf(`provide:${SERVICE}`)
-  const lastToolAt = harness.sequence.lastIndexOf('slot:tool.call.toolview:earth_shader')
-  assert.ok(lastToolAt >= 0, '六个 toolview 行必须仍被注册')
-  assert.ok(provideAt > lastToolAt, 'provide 必须位于 6 个 toolview 注册之后')
+  const lastToolAt = harness.sequence.lastIndexOf('slot:tool.call.toolview:earth_extract')
+  assert.ok(lastToolAt >= 0, '七个 toolview 行必须仍被注册')
+  assert.ok(provideAt > lastToolAt, 'provide 必须位于 7 个 toolview 注册之后')
   assert.equal(
     harness.sequence.at(-1),
     `provide:${SERVICE}`,

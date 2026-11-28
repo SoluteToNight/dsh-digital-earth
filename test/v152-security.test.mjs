@@ -39,7 +39,7 @@ process.env.DSH_HOME = home
 const { registerRoutes, streamRemoteBody, scanHandler, tilesHandler } = await import(new URL('../src/host/routes.js', import.meta.url).href)
 const { isSafeOpenedDirectory } = await import(new URL('../src/host/paths.js', import.meta.url).href)
 const { createRecentDirectories } = await import(new URL('../src/host/directories.js', import.meta.url).href)
-const { API, CAPTURES_DIR, CESIUM_ROUTE, FILES_ROUTE, SCENE_ROUTE, SOURCES_ROUTE, TILES_ROUTE, TOKEN } = await import(
+const { API, CAPTURES_DIR, CESIUM_ROUTE, FILES_ROUTE, SCENE_ROUTE, SOURCES_ROUTE, TILES_ROUTE, TOKEN, VISION_CONFIG_ROUTE } = await import(
   new URL('../src/host/constants.js', import.meta.url).href
 )
 const { toB64 } = await import(new URL('../src/host/paths.js', import.meta.url).href)
@@ -474,6 +474,20 @@ test('R1-5: routes with real write verbs keep them (sources PUT, scene PUT)', as
   assert.equal(scenePut.text(), 'invalid json')
   // HEAD was refused before the change and stays refused.
   assert.equal((await callRoute(sceneRoute, plainRequest('HEAD', `${SCENE_ROUTE}/${TOKEN}?session=verbs`))).statusCode, 405)
+
+  // v1.7.0 routes registered through registerRoutes must allow their write verbs in ROUTE_METHODS.
+  const instancesRoute = exact(`${API}/vision-instances/${TOKEN}`)
+  assert.equal((await callRoute(instancesRoute, bodyRequest('POST', `${API}/vision-instances/${TOKEN}`, '{}'))).statusCode, 403)
+  assert.equal((await callRoute(instancesRoute, plainRequest('DELETE', `${API}/vision-instances/${TOKEN}`))).statusCode, 405)
+
+  const visionConfigRoute = exact(`${VISION_CONFIG_ROUTE}/${TOKEN}`)
+  assert.equal((await callRoute(visionConfigRoute, bodyRequest('PUT', `${VISION_CONFIG_ROUTE}/${TOKEN}`, '{}'))).statusCode, 403)
+  assert.equal((await callRoute(visionConfigRoute, bodyRequest('POST', `${VISION_CONFIG_ROUTE}/${TOKEN}`, '{}'))).statusCode, 405)
+
+  const placesRoute = exact(`${API}/places/${TOKEN}`)
+  assert.equal((await callRoute(placesRoute, bodyRequest('POST', `${API}/places/${TOKEN}`, '{}'))).statusCode, 403)
+  assert.equal((await callRoute(placesRoute, bodyRequest('PUT', `${API}/places/${TOKEN}`, '{}'))).statusCode, 403)
+  assert.equal((await callRoute(placesRoute, plainRequest('DELETE', `${API}/places/${TOKEN}`))).statusCode, 405)
 })
 
 // ---------------------------------------------------------------------------
